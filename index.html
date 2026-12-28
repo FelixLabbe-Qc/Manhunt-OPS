@@ -149,8 +149,28 @@
                     }
                 }, (err) => console.warn('Firestore events error:', err));
 
-                this.unsubs = [unsubPlayers, unsubChat, unsubEvents];
+                // Écouter l'état de la partie (pour éviter le freeze au lancement)
+                const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_meta`, 'state');
+                const unsubRoom = onSnapshot(roomDoc, (snap) => {
+                    if (!snap.exists()) return;
+                    const meta = snap.data();
+                    if (meta && meta.status === 'playing' && !document.getElementById('screen-lobby').classList.contains('hidden')) {
+                        enterGameScreen();
+                    }
+                }, (err) => console.warn('Firestore room state error:', err));
+
+                this.unsubs = [unsubPlayers, unsubChat, unsubEvents, unsubRoom];
                 this.syncMyPlayer();
+            },
+
+            async setRoomStatus(status) {
+                if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
+                try {
+                    const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_meta`, 'state');
+                    await setDoc(roomDoc, { status, updatedAt: Date.now() }, { merge: true });
+                } catch (e) {
+                    console.warn('Firestore setRoomStatus error:', e);
+                }
             },
 
             leaveRoom() {
@@ -362,6 +382,8 @@
                 <div id="lobby-players-list" class="space-y-1.5 max-h-28 overflow-y-auto"></div>
             </div>
 
+            <!-- Host-Only Settings Wrapper -->
+            <div id="lobby-host-settings">
             <!-- Zone Config in Lobby -->
             <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
                 <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
@@ -447,6 +469,7 @@
                         <span class="font-mono text-amber-400 font-bold">-20% / 2 min</span>
                     </div>
                 </div>
+            </div>
             </div>
 
             <!-- Start Game Button -->
@@ -903,6 +926,9 @@
         }
 
         function startGameForAll() {
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.setRoomStatus('playing');
+            }
             broadcastLocalEvent({ type: 'game_start' });
             enterGameScreen();
         }
@@ -962,10 +988,15 @@
 
             const startBtn = document.getElementById('btn-lobby-start');
             const waitMsg = document.getElementById('lobby-wait-host');
+            const hostSettings = document.getElementById('lobby-host-settings');
             if (startBtn) startBtn.classList.toggle('hidden', !window.state.isHost);
             if (waitMsg) waitMsg.classList.toggle('hidden', window.state.isHost);
+            if (hostSettings) hostSettings.classList.toggle('hidden', !window.state.isHost);
 
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                if (window.state.isHost) {
+                    window.firebaseSync.setRoomStatus('lobby');
+                }
                 window.firebaseSync.joinRoom(window.state.roomCode);
             }
 
