@@ -154,7 +154,24 @@
                 const unsubRoom = onSnapshot(roomDoc, (snap) => {
                     if (!snap.exists()) return;
                     const meta = snap.data();
-                    if (meta && meta.status === 'playing' && !document.getElementById('screen-lobby').classList.contains('hidden')) {
+                    if (!meta) return;
+                    if (meta.zoneConfig) {
+                        const z = meta.zoneConfig;
+                        window.state.zoneMode = z.zoneMode || 'circle';
+                        if (Array.isArray(z.zoneCenter)) window.state.zoneCenter = z.zoneCenter;
+                        if (typeof z.zoneRadius === 'number') window.state.zoneRadius = z.zoneRadius;
+                        window.state.zoneCityName = z.zoneCityName || '';
+                        window.state.zonePolygon = z.zonePolygonJson ? JSON.parse(z.zonePolygonJson) : null;
+                        if (typeof z.allowBikes === 'boolean') window.state.allowBikes = z.allowBikes;
+                        if (typeof z.allowVehicles === 'boolean') window.state.allowVehicles = z.allowVehicles;
+                        if (typeof z.shrinkEnabled === 'boolean') window.state.shrinkEnabled = z.shrinkEnabled;
+                        if (typeof z.shrinkDelaySec === 'number') window.state.shrinkDelaySec = z.shrinkDelaySec;
+
+                        if (typeof updateTransportUI === 'function') updateTransportUI();
+                        if (typeof updateShrinkUI === 'function') updateShrinkUI();
+                        if (typeof drawActiveZone === 'function' && window.state.map) drawActiveZone(false);
+                    }
+                    if (meta.status === 'playing' && !document.getElementById('screen-lobby').classList.contains('hidden')) {
                         enterGameScreen();
                     }
                 }, (err) => console.warn('Firestore room state error:', err));
@@ -170,6 +187,29 @@
                     await setDoc(roomDoc, { status, updatedAt: Date.now() }, { merge: true });
                 } catch (e) {
                     console.warn('Firestore setRoomStatus error:', e);
+                }
+            },
+
+            async syncZoneConfig() {
+                if (!this.enabled || !this.user || !window.state.isHost || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
+                try {
+                    const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_meta`, 'state');
+                    await setDoc(roomDoc, {
+                        zoneConfig: {
+                            zoneMode: window.state.zoneMode,
+                            zoneCenter: window.state.zoneCenter,
+                            zoneRadius: window.state.zoneRadius,
+                            zoneCityName: window.state.zoneCityName || '',
+                            zonePolygonJson: window.state.zonePolygon ? JSON.stringify(window.state.zonePolygon) : null,
+                            allowBikes: window.state.allowBikes,
+                            allowVehicles: window.state.allowVehicles,
+                            shrinkEnabled: window.state.shrinkEnabled,
+                            shrinkDelaySec: window.state.shrinkDelaySec,
+                        },
+                        updatedAt: Date.now()
+                    }, { merge: true });
+                } catch (e) {
+                    console.warn('Firestore syncZoneConfig error:', e);
                 }
             },
 
@@ -927,6 +967,7 @@
 
         function startGameForAll() {
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncZoneConfig();
                 window.firebaseSync.setRoomStatus('playing');
             }
             broadcastLocalEvent({ type: 'game_start' });
@@ -1021,6 +1062,9 @@
             if (type === 'bikes') window.state.allowBikes = !window.state.allowBikes;
             if (type === 'vehicles') window.state.allowVehicles = !window.state.allowVehicles;
             updateTransportUI();
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncZoneConfig();
+            }
         }
 
         function updateTransportUI() {
@@ -1045,6 +1089,9 @@
         function toggleShrinkZone() {
             window.state.shrinkEnabled = !window.state.shrinkEnabled;
             updateShrinkUI();
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncZoneConfig();
+            }
         }
 
         function updateShrinkSettings() {
@@ -1054,6 +1101,9 @@
                 window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
             }
             updateShrinkUI();
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncZoneConfig();
+            }
         }
 
         function updateShrinkUI() {
@@ -1069,7 +1119,6 @@
         }
 
         function triggerZoneShrinkStep() {
-            // If currently in city polygon mode, switch to a shrinking circle centered on the zone
             if (window.state.zoneMode === 'city') {
                 window.state.zoneMode = 'circle';
                 window.state.zonePolygon = null;
@@ -1090,6 +1139,9 @@
                 if (mapLbl) mapLbl.textContent = `${nextRadius} m`;
                 drawActiveZone(false);
                 checkPlayerZoneStatus();
+                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncZoneConfig();
+                }
                 playBeep(520, 0.22);
                 showToast(`📉 La zone rétrécit ! Nouveau rayon : ${nextRadius} m`, 'amber');
             }
@@ -1104,6 +1156,9 @@
             document.getElementById('map-circle-controls').classList.toggle('hidden', !isCircle);
             document.getElementById('map-city-controls').classList.toggle('hidden', isCircle);
             drawActiveZone(false);
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncZoneConfig();
+            }
         }
 
         function updateCircleRadius(val) {
@@ -1113,6 +1168,9 @@
             document.getElementById('lobby-radius-slider').value = window.state.zoneRadius;
             document.getElementById('map-radius-slider').value = window.state.zoneRadius;
             drawActiveZone(false);
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncZoneConfig();
+            }
         }
 
         let autocompleteTimer = null;
@@ -1170,6 +1228,9 @@
                     window.state.zoneRadius = 2000;
                 }
                 drawActiveZone(true);
+                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncZoneConfig();
+                }
                 showToast(`Zone réglée : ${window.state.zoneCityName}`, 'green');
             } catch (e) {
                 showToast('Erreur de recherche de ville.', 'red');
@@ -1208,11 +1269,13 @@
                 window.state.zonePolygon = null;
                 setZoneMode('circle');
                 drawActiveZone(true);
+                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncZoneConfig();
+                }
                 showToast(`Cercle centré sur ta position (${window.state.zoneRadius} m) !`, 'green');
                 return;
             }
 
-            // Reverse geocode to detect the user's current city
             showToast('Détection de ta ville...', 'slate');
             try {
                 const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=10&addressdetails=1`);
@@ -1283,7 +1346,6 @@
             }
             window.state.map = L.map('map', { zoomControl: false }).setView(window.state.zoneCenter, 14);
             setMapLayer('dark');
-            // Clic sur la carte désactivé en jeu pour éviter de déplacer le cercle par accident
             drawActiveZone(true);
             updateMapMarkers();
         }
