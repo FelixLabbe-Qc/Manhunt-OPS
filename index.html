@@ -80,6 +80,9 @@
                     const cred = await signInAnonymously(this.auth);
                     this.user = cred.user;
                     this.enabled = true;
+                    if (window.state && window.state.roomCode && window.state.roomCode !== 'DEMO' && !window.state.isDemoMode) {
+                        this.joinRoom(window.state.roomCode);
+                    }
                     return true;
                 } catch (e) {
                     console.warn('Firebase init error:', e);
@@ -161,13 +164,25 @@
                 // Écouter le chat d'équipe en temps réel
                 const chatCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_chat`);
                 const unsubChat = onSnapshot(chatCol, (snap) => {
-                    const nextMsgs = { chasseur: [], fugitif: [] };
+                    const nextMsgs = { chasseur: [], fugitif: [], global: [] };
+                    const seenIds = new Set();
                     snap.forEach((docSnap) => {
                         const m = docSnap.data();
-                        if (m && m.team && nextMsgs[m.team]) nextMsgs[m.team].push(m);
+                        if (!m || !m.team || !nextMsgs[m.team]) return;
+                        const key = m.msgId || docSnap.id;
+                        if (seenIds.has(key)) return;
+                        seenIds.add(key);
+                        nextMsgs[m.team].push({
+                            msgId: key,
+                            pseudo: m.pseudo,
+                            role: m.role || m.team,
+                            text: m.text,
+                            ts: m.ts || 0
+                        });
                     });
                     nextMsgs.chasseur.sort((a, b) => (a.ts || 0) - (b.ts || 0));
                     nextMsgs.fugitif.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+                    nextMsgs.global.sort((a, b) => (a.ts || 0) - (b.ts || 0));
                     window.state.messages = nextMsgs;
                     if (typeof renderChatMessages === 'function') renderChatMessages();
                 }, (err) => console.warn('Firestore chat error:', err));
@@ -731,11 +746,7 @@
             <div class="pt-2 border-t border-white/10 flex flex-col gap-1.5">
                 <button id="btn-owner-restart" onclick="performGameRestart(true)" class="w-full py-2 rounded-xl bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-extrabold"><span id="t-btn-restart">Recommencer (Owner)</span></button>
                 <button onclick="returnToLobby()" class="w-full py-2 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-extrabold"><span id="t-btn-return-lobby">Retour au Lobby</span></button>
-                <button onclick="openLeaveModal()" class="w-full py-2 rounded-xl bg-red-600/90 hover:bg-red-500 text-white text-xs font-extrabold"><span id="t-btn-leave">Quitter la partie</span></button>
-            </div>
-        </div>
-
-        <!-- Team Chat Panel -->
+        <!-- Team & Global Chat Panel -->
         <div id="chat-panel" class="hidden fixed bottom-20 right-3 z-[570] w-72 max-w-[90vw] bg-tactical/95 border border-white/15 rounded-3xl p-3.5 shadow-2xl backdrop-blur-md">
             <div class="flex items-center justify-between mb-2">
                 <div class="flex items-center gap-2 text-xs font-extrabold text-white">
@@ -744,9 +755,13 @@
                 </div>
                 <button onclick="toggleChatPanel()" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
             </div>
+            <div class="grid grid-cols-2 gap-1.5 mb-2">
+                <button id="chat-tab-team" onclick="setChatChannel('team')" class="py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 border border-amber-400 text-amber-300 transition">Équipe</button>
+                <button id="chat-tab-global" onclick="setChatChannel('global')" class="py-1 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300 transition">Tous (Session)</button>
+            </div>
             <div id="chat-messages" class="h-44 overflow-y-auto space-y-1.5 mb-2 pr-1"></div>
             <form onsubmit="handleChatSubmit(event)" class="flex gap-1.5">
-                <input id="chat-input" type="text" placeholder="Message d'équipe..." class="flex-1 px-3 py-2 rounded-xl bg-obsidian border border-white/15 text-xs text-white focus:outline-none">
+                <input id="chat-input" type="text" placeholder="Message..." class="flex-1 px-3 py-2 rounded-xl bg-obsidian border border-white/15 text-xs text-white focus:outline-none">
                 <button type="submit" class="px-3 py-2 rounded-xl bg-sky-600 text-white font-bold text-xs">OK</button>
             </form>
         </div>
@@ -891,7 +906,8 @@
             overspeedStartTs: null,
             speedPenaltyUntil: 0,
             players: {},
-            messages: { chasseur: [], fugitif: [] },
+            chatChannel: 'team',
+            messages: { chasseur: [], fugitif: [], global: [] },
             map: null,
             tileLayer: null,
             zoneCircle: null,
@@ -1017,6 +1033,7 @@
             if (typeof updateTransportUI === 'function') updateTransportUI();
             if (typeof updateShrinkUI === 'function') updateShrinkUI();
             if (typeof updateHuntersVisibilityUI === 'function') updateHuntersVisibilityUI();
+            if (typeof renderLobbyPlayers === 'function') renderLobbyPlayers();
         }
 
         function toggleLanguage() {
@@ -1079,8 +1096,18 @@
                     if (!data || data.roomCode !== window.state.roomCode) return;
                     if (data.type === 'chat') {
                         if (data.team && window.state.messages[data.team]) {
-                            window.state.messages[data.team].push({ pseudo: data.pseudo, text: data.text, ts: data.ts || Date.now() });
-                            renderChatMessages();
+                            const exists = data.msgId && window.state.messages[data.team].some(m => m.msgId === data.msgId);
+                            if (!exists) {
+                                window.state.messages[data.team].push({
+                                    msgId: data.msgId || ('bc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
+                                    pseudo: data.pseudo,
+                                    role: data.role || data.team,
+                                    text: data.text,
+                                    ts: data.ts || Date.now()
+                                });
+                                window.state.messages[data.team].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+                                renderChatMessages();
+                            }
                         }
                     } else if (data.type === 'capture_confirmed') {
                         applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
@@ -1178,14 +1205,16 @@
             const listEl = document.getElementById('lobby-players-list');
             const countEl = document.getElementById('lobby-player-count');
             if (!listEl) return;
+            const t = I18N[window.state.lang] || I18N.fr;
+            const youLabel = window.state.lang === 'en' ? ' (You)' : ' (Toi)';
             const entries = Object.entries(window.state.players);
             if (countEl) countEl.textContent = entries.length;
             listEl.innerHTML = entries.map(([id, p]) => {
                 const isHunter = p.role === 'chasseur';
                 const badge = isHunter
-                    ? '<span class="text-[10px] font-bold text-red-400 bg-red-500/15 border border-red-500/30 px-2 py-0.5 rounded-full">Chasseur</span>'
-                    : '<span class="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">Fugitif</span>';
-                return `<div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white">${p.pseudo}${id === window.state.userId ? ' (Toi)' : ''}</span>${badge}</div>`;
+                    ? `<span class="text-[10px] font-bold text-red-400 bg-red-500/15 border border-red-500/30 px-2 py-0.5 rounded-full">${t.hunter}</span>`
+                    : `<span class="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">${t.runner}</span>`;
+                return `<div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white">${p.pseudo}${id === window.state.userId ? youLabel : ''}</span>${badge}</div>`;
             }).join('');
         }
 
@@ -2157,57 +2186,85 @@
 
         function showGameOverModal(winner) {
             const modal = document.getElementById('modal-game-over');
-            if (!modal) return;
-            const runnersWon = winner === 'fugitif';
             const card = document.getElementById('game-over-card');
+            const iconEl = document.getElementById('game-over-icon');
             const titleEl = document.getElementById('game-over-title');
             const descEl = document.getElementById('game-over-desc');
-
+            if (!modal) return;
+            const runnersWon = winner === 'fugitif';
             if (card) {
                 card.className = runnersWon
-                    ? 'w-full max-w-xs bg-emerald-950/95 border-2 border-emerald-500/80 rounded-3xl p-6 text-center shadow-2xl shadow-emerald-500/20'
-                    : 'w-full max-w-xs bg-red-950/95 border-2 border-red-500/80 rounded-3xl p-6 text-center shadow-2xl shadow-red-500/20';
+                    ? 'w-full max-w-xs bg-emerald-950/95 border-2 border-emerald-500/70 rounded-3xl p-6 text-center shadow-2xl'
+                    : 'w-full max-w-xs bg-red-950/95 border-2 border-red-500/70 rounded-3xl p-6 text-center shadow-2xl';
             }
-
-            document.getElementById('game-over-icon').textContent = runnersWon ? '🏆' : '💀';
-
+            if (iconEl) iconEl.textContent = runnersWon ? '🎉' : '💀';
             if (titleEl) {
-                titleEl.className = runnersWon
-                    ? 'text-xl font-extrabold text-emerald-400 mb-1'
-                    : 'text-xl font-extrabold text-red-400 mb-1';
-                titleEl.textContent = runnersWon
-                    ? (window.state.lang === 'en' ? 'Runners Win!' : 'Victoire des Runners !')
-                    : (window.state.lang === 'en' ? 'Runners Defeated!' : 'Défaite des Runners !');
+                titleEl.textContent = runnersWon ? 'Victoire des Runners !' : 'Défaite des Runners !';
+                titleEl.className = runnersWon ? 'text-xl font-extrabold text-emerald-400 mb-1' : 'text-xl font-extrabold text-red-400 mb-1';
             }
-
             if (descEl) {
                 descEl.textContent = runnersWon
-                    ? (window.state.lang === 'en' ? 'Time ran out with runners still free!' : 'Le temps est écoulé et des runners ont survécu !')
-                    : (window.state.lang === 'en' ? 'All runners were caught.' : 'Tous les runners ont été capturés.');
+                    ? 'Au moins un fugitif a survécu jusqu’à la fin du temps imparti !'
+                    : 'Tous les fugitifs ont été capturés par les chasseurs.';
             }
-
-            playBeep(runnersWon ? 880 : 520, 0.35);
             modal.classList.remove('hidden');
+            playBeep(runnersWon ? 880 : 300, 0.3);
         }
 
         function closeGameOverModal() {
             document.getElementById('modal-game-over')?.classList.add('hidden');
         }
 
-        // ==================== TEAM CHAT ====================
+        // ==================== TEAM & GLOBAL CHAT ====================
+        function setChatChannel(channel) {
+            window.state.chatChannel = channel === 'global' ? 'global' : 'team';
+            const tabTeam = document.getElementById('chat-tab-team');
+            const tabGlobal = document.getElementById('chat-tab-global');
+            const isGlobal = window.state.chatChannel === 'global';
+            if (tabTeam) {
+                tabTeam.className = !isGlobal
+                    ? 'py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 border border-amber-400 text-amber-300 transition'
+                    : 'py-1 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300 transition';
+            }
+            if (tabGlobal) {
+                tabGlobal.className = isGlobal
+                    ? 'py-1 rounded-lg text-[10px] font-bold bg-sky-500/20 border border-sky-400 text-sky-300 transition'
+                    : 'py-1 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300 transition';
+            }
+            const dot = document.getElementById('chat-team-dot');
+            const title = document.getElementById('chat-team-title');
+            if (isGlobal) {
+                if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-sky-400';
+                if (title) title.textContent = 'Tchat de Session (Tous)';
+            } else {
+                const isHunter = window.state.role === 'chasseur';
+                if (dot) dot.className = `w-2.5 h-2.5 rounded-full ${isHunter ? 'bg-red-500' : 'bg-emerald-500'}`;
+                if (title) title.textContent = isHunter ? 'Canal Chasseurs' : 'Canal Fugitifs';
+            }
+            renderChatMessages();
+        }
+
         function toggleChatPanel() {
             document.getElementById('chat-panel').classList.toggle('hidden');
-            renderChatMessages();
+            setChatChannel(window.state.chatChannel || 'team');
         }
         function renderChatMessages() {
             const box = document.getElementById('chat-messages');
             if (!box) return;
-            const msgs = window.state.messages[window.state.role] || [];
+            const channelKey = window.state.chatChannel === 'global' ? 'global' : window.state.role;
+            const msgs = window.state.messages[channelKey] || [];
             if (!msgs.length) {
-                box.innerHTML = `<div class="text-[11px] text-slate-500 text-center py-4">Aucun message dans le canal ${window.state.role === 'chasseur' ? 'Chasseurs' : 'Fugitifs'}.</div>`;
+                const emptyLabel = channelKey === 'global'
+                    ? 'Session (Tous)'
+                    : (window.state.role === 'chasseur' ? 'Chasseurs' : 'Fugitifs');
+                box.innerHTML = `<div class="text-[11px] text-slate-500 text-center py-4">Aucun message dans le canal ${emptyLabel}.</div>`;
                 return;
             }
-            box.innerHTML = msgs.map(m => `<div class="bg-obsidian/80 border border-white/10 rounded-xl px-2.5 py-1.5"><span class="text-[10px] font-bold ${window.state.role === 'chasseur' ? 'text-red-400' : 'text-emerald-400'}">${m.pseudo}</span><div class="text-xs text-slate-200">${m.text}</div></div>`).join('');
+            box.innerHTML = msgs.map(m => {
+                const senderRole = m.role || channelKey;
+                const nameColor = senderRole === 'chasseur' ? 'text-red-400' : (senderRole === 'fugitif' ? 'text-emerald-400' : 'text-sky-400');
+                return `<div class="bg-obsidian/80 border border-white/10 rounded-xl px-2.5 py-1.5"><span class="text-[10px] font-bold ${nameColor}">${m.pseudo}</span><div class="text-xs text-slate-200">${m.text}</div></div>`;
+            }).join('');
             box.scrollTop = box.scrollHeight;
         }
         function handleChatSubmit(e) {
@@ -2219,9 +2276,22 @@
             sendQuickMessage(text);
         }
         function sendQuickMessage(text) {
-            const msg = { type: 'chat', team: window.state.role, pseudo: window.state.pseudo, text, ts: Date.now() };
-            window.state.messages[window.state.role].push({ pseudo: msg.pseudo, text: msg.text, ts: msg.ts });
-            renderChatMessages();
+            const channelKey = window.state.chatChannel === 'global' ? 'global' : window.state.role;
+            const msgId = `${window.state.userId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            const msg = {
+                type: 'chat',
+                msgId,
+                team: channelKey,
+                role: window.state.role,
+                pseudo: window.state.pseudo,
+                text,
+                ts: Date.now()
+            };
+            const list = window.state.messages[channelKey];
+            if (list && !list.some(m => m.msgId === msgId)) {
+                list.push({ msgId: msg.msgId, pseudo: msg.pseudo, role: msg.role, text: msg.text, ts: msg.ts });
+                renderChatMessages();
+            }
             broadcastLocalEvent(msg);
         }
 
@@ -2368,6 +2438,9 @@
                 updateMapMarkers();
                 drawActiveZone(false);
                 if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    if (window.state.roomCode && window.state.roomCode !== 'DEMO') {
+                        window.firebaseSync.joinRoom(window.state.roomCode);
+                    }
                     window.firebaseSync.syncMyPlayer();
                 }
             }
@@ -2385,3 +2458,4 @@
     </script>
 </body>
 </html>
+            
