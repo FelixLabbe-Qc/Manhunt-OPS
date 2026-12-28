@@ -635,7 +635,7 @@
                         <i data-lucide="timer" class="w-3.5 h-3.5"></i>
                         <span id="hud-game-timer">30:00</span>
                     </div>
-                    <div class="px-2.5 py-1 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-mono font-bold text-slate-200 flex items-center gap-1.5">
+                    <div class="px-2.5 py-1.5 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-mono font-bold text-slate-200 flex items-center gap-1.5">
                         <i data-lucide="radar" class="w-3.5 h-3.5 text-emerald-400"></i>
                         <span id="hud-radar-timer">03:00</span>
                     </div>
@@ -746,6 +746,10 @@
             <div class="pt-2 border-t border-white/10 flex flex-col gap-1.5">
                 <button id="btn-owner-restart" onclick="performGameRestart(true)" class="w-full py-2 rounded-xl bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-extrabold"><span id="t-btn-restart">Recommencer (Owner)</span></button>
                 <button onclick="returnToLobby()" class="w-full py-2 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-extrabold"><span id="t-btn-return-lobby">Retour au Lobby</span></button>
+                <button onclick="openLeaveModal()" class="w-full py-2 rounded-xl bg-red-600/90 hover:bg-red-500 text-white text-xs font-extrabold"><span id="t-btn-leave">Quitter la partie</span></button>
+            </div>
+        </div>
+
         <!-- Team & Global Chat Panel -->
         <div id="chat-panel" class="hidden fixed bottom-20 right-3 z-[570] w-72 max-w-[90vw] bg-tactical/95 border border-white/15 rounded-3xl p-3.5 shadow-2xl backdrop-blur-md">
             <div class="flex items-center justify-between mb-2">
@@ -2307,7 +2311,21 @@
                 isHost: window.state.isHost,
                 expiresAt: Date.now() + 5 * 60 * 1000
             };
+            try { localStorage.setItem('manhunt_reconnect', JSON.stringify(window.state.reconnectSession)); } catch (e) {}
             updateReconnectButton();
+        }
+
+        function loadReconnectSession() {
+            try {
+                const raw = localStorage.getItem('manhunt_reconnect');
+                if (!raw) return;
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.expiresAt && Date.now() < parsed.expiresAt) {
+                    window.state.reconnectSession = parsed;
+                } else {
+                    localStorage.removeItem('manhunt_reconnect');
+                }
+            } catch (e) {}
         }
 
         function updateReconnectButton() {
@@ -2319,6 +2337,7 @@
             if (!s || Date.now() >= s.expiresAt) {
                 btn.classList.add('hidden');
                 window.state.reconnectSession = null;
+                try { localStorage.removeItem('manhunt_reconnect'); } catch (e) {}
                 return;
             }
             const tick = () => {
@@ -2326,6 +2345,7 @@
                 if (leftSec <= 0) {
                     btn.classList.add('hidden');
                     window.state.reconnectSession = null;
+                    try { localStorage.removeItem('manhunt_reconnect'); } catch (e) {}
                     clearInterval(window.state.reconnectTimer);
                     return;
                 }
@@ -2352,6 +2372,7 @@
             window.state.myCapturePin = s.myCapturePin;
             window.state.isHost = s.isHost;
             window.state.reconnectSession = null;
+            try { localStorage.removeItem('manhunt_reconnect'); } catch (e) {}
             clearInterval(window.state.reconnectTimer);
             document.getElementById('btn-reconnect-game')?.classList.add('hidden');
             enterGameScreen();
@@ -2446,10 +2467,33 @@
             }
         });
 
+        // ==================== AUTO-DISCONNECT ON TAB CLOSE ====================
+        function handleTabClose() {
+            if (!window.state.roomCode || window.state.roomCode === 'DEMO' || window.state.isDemoMode) return;
+            const inLobby = !document.getElementById('screen-lobby')?.classList.contains('hidden');
+            const inGame = !document.getElementById('screen-game')?.classList.contains('hidden');
+            if (!inLobby && !inGame) return;
+            saveReconnectSession();
+            if (window.firebaseSync && window.firebaseSync.enabled) {
+                window.firebaseSync.markPlayerLeft();
+            }
+            if (window.state.broadcastChannel) {
+                window.state.broadcastChannel.postMessage({
+                    type: 'player_left',
+                    userId: window.state.userId,
+                    roomCode: window.state.roomCode
+                });
+            }
+        }
+        window.addEventListener('pagehide', handleTabClose);
+        window.addEventListener('beforeunload', handleTabClose);
+
         // ==================== INIT ====================
         window.addEventListener('DOMContentLoaded', () => {
             applyLanguage();
             initBroadcastChannel();
+            loadReconnectSession();
+            updateReconnectButton();
             const params = new URLSearchParams(window.location.search);
             const roomParam = params.get('room');
             if (roomParam) document.getElementById('input-join-code').value = roomParam.toUpperCase();
@@ -2458,4 +2502,3 @@
     </script>
 </body>
 </html>
-            
