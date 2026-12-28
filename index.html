@@ -141,6 +141,7 @@
                         if (typeof cfg.shrinkPercent === 'number') window.state.shrinkPercent = cfg.shrinkPercent;
                         if (typeof cfg.radarIntervalSec === 'number') window.state.radarIntervalSec = cfg.radarIntervalSec;
                         if (typeof cfg.huntersPingOnly === 'boolean') window.state.huntersPingOnly = cfg.huntersPingOnly;
+                        if (typeof cfg.gameDurationSec === 'number') window.state.gameDurationSec = cfg.gameDurationSec;
                         if (typeof cfg.gameStartTs === 'number' && cfg.gameStartTs > 0) window.state.gameStartTs = cfg.gameStartTs;
                         if (typeof updateTransportUI === 'function') updateTransportUI();
                         if (typeof updateShrinkUI === 'function') updateShrinkUI();
@@ -234,6 +235,7 @@
                         shrinkPercent: window.state.shrinkPercent,
                         radarIntervalSec: window.state.radarIntervalSec,
                         huntersPingOnly: window.state.huntersPingOnly,
+                        gameDurationSec: window.state.gameDurationSec,
                         gameStartTs: window.state.gameStartTs || 0,
                         updatedAt: Date.now()
                     };
@@ -449,7 +451,7 @@
             <!-- Lobby Players List -->
             <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
                 <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
-                    <span class="flex items-center gap-1.5"><i data-lucide="users" class="w-3.5 h-3.5 text-amber-400"></i> Joueurs dans le lobby</span>
+                    <span class="flex items-center gap-1.5"><i data-lucide="users" class="w-3.5 h-3.5 text-amber-400"></i> <span id="t-lobby-players">Joueurs dans le lobby</span></span>
                     <span id="lobby-player-count" class="font-mono text-amber-400">1</span>
                 </div>
                 <div id="lobby-players-list" class="space-y-1.5 max-h-28 overflow-y-auto"></div>
@@ -499,17 +501,103 @@
 
                 <!-- Transport Rules -->
                 <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
-                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Transports autorisés</div>
+                    <div id="t-transports-title" class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Transports autorisés</div>
                     <div class="grid grid-cols-2 gap-2">
                         <button onclick="toggleTransport('bikes')" class="py-2 px-3 rounded-xl border border-white/10 bg-panel text-xs font-bold flex items-center justify-between transition">
-                            <span class="flex items-center gap-1.5"><i data-lucide="bike" class="w-3.5 h-3.5"></i> Vélos</span>
+                            <span class="flex items-center gap-1.5"><i data-lucide="bike" class="w-3.5 h-3.5"></i> <span id="t-bikes">Vélos</span></span>
                             <span id="lobby-bikes-status" class="text-red-400">NON</span>
                         </button>
                         <button onclick="toggleTransport('vehicles')" class="py-2 px-3 rounded-xl border border-white/10 bg-panel text-xs font-bold flex items-center justify-between transition">
-                            <span class="flex items-center gap-1.5"><i data-lucide="car" class="w-3.5 h-3.5"></i> Motorisés</span>
+                            <span class="flex items-center gap-1.5"><i data-lucide="car" class="w-3.5 h-3.5"></i> <span id="t-vehicles">Motorisés</span></span>
                             <span id="lobby-vehicles-status" class="text-red-400">NON</span>
                         </button>
                     </div>
+                </div>
+
+                <!-- Shrinking Zone -->
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                            <i data-lucide="shrink" class="w-3.5 h-3.5 text-amber-400"></i>
+                            <span id="t-shrink-title">Zone qui rétrécit</span>
+                        </div>
+                        <button onclick="toggleShrinkZone()" class="px-3 py-1 rounded-xl border border-white/10 bg-panel text-[11px] font-bold text-red-400 transition">
+                            <span id="lobby-shrink-status">NON</span>
+                        </button>
+                    </div>
+                    <div id="lobby-shrink-options" class="hidden mt-2.5 pt-2.5 border-t border-white/10 space-y-2">
+                        <div class="flex items-center justify-between text-[11px] text-slate-400">
+                            <span id="t-shrink-delay">Début du rétrécissement</span>
+                            <select id="lobby-shrink-delay" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
+                                <option value="120">2 min (test)</option>
+                                <option value="300">5 min</option>
+                                <option value="600" selected>10 min</option>
+                                <option value="900">15 min</option>
+                                <option value="1200">20 min</option>
+                            </select>
+                        </div>
+                        <div class="flex items-center justify-between text-[11px] text-slate-400">
+                            <span id="t-shrink-pct">Réduction à chaque étape</span>
+                            <select id="lobby-shrink-percent" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
+                                <option value="5">-5% / 2 min</option>
+                                <option value="8">-8% / 2 min</option>
+                                <option value="10" selected>-10% / 2 min</option>
+                                <option value="12">-12% / 2 min</option>
+                                <option value="15">-15% / 2 min</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Radar Ping Frequency -->
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4 space-y-2.5">
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <span class="flex items-center gap-1.5 font-bold uppercase tracking-wider">
+                            <i data-lucide="timer" class="w-3.5 h-3.5 text-sky-400"></i>
+                            <span id="t-game-duration">Durée de la partie</span>
+                        </span>
+                        <select id="lobby-game-duration" onchange="updateGameDurationSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-sky-300 focus:outline-none">
+                            <option value="600">10 min</option>
+                            <option value="900">15 min</option>
+                            <option value="1200">20 min</option>
+                            <option value="1800" selected>30 min</option>
+                            <option value="2700">45 min</option>
+                            <option value="3600">1 h</option>
+                        </select>
+                    </div>
+                    <div class="flex items-center justify-between pt-2 border-t border-white/10 text-[11px] text-slate-300">
+                        <span class="flex items-center gap-1.5 font-bold uppercase tracking-wider">
+                            <i data-lucide="radar" class="w-3.5 h-3.5 text-emerald-400"></i>
+                            <span id="t-ping-freq">Fréquence du ping</span>
+                        </span>
+                        <select id="lobby-radar-interval" onchange="updateRadarSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-emerald-300 focus:outline-none">
+                            <option value="60">1 min</option>
+                            <option value="120">2 min</option>
+                            <option value="180" selected>3 min</option>
+                            <option value="300">5 min</option>
+                            <option value="600">10 min</option>
+                        </select>
+                    </div>
+                    <div class="flex items-center justify-between pt-2 border-t border-white/10">
+                        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                            <i data-lucide="eye-off" class="w-3.5 h-3.5 text-red-400"></i>
+                            <span id="t-hunters-ping-only">Chasseurs au ping seulement</span>
+                        </div>
+                        <button onclick="toggleHuntersPingOnly()" class="px-3 py-1 rounded-xl border border-white/10 bg-panel text-[11px] font-bold text-red-400 transition">
+                            <span id="lobby-hunters-ping-status">NON</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Start Game Button (Owner only) -->
+            <button id="btn-lobby-start" onclick="startGameForAll()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition">
+                <i data-lucide="radar" class="w-4 h-4"></i>
+                <span id="t-btn-start">Lancer la partie</span>
+            </button>
+            <div id="lobby-wait-host" class="hidden text-center text-xs text-amber-300 font-semibold py-2">
+                <span id="t-wait-host">En attente que l'Owner lance la partie...</span>
+            </div>
                 </div>
 
                 <!-- Shrinking Zone -->
@@ -599,6 +687,10 @@
                     <div class="px-2.5 py-1.5 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-mono font-bold text-amber-400" id="hud-room-code">----</div>
                 </div>
                 <div class="flex items-center gap-1.5">
+                    <div class="px-2.5 py-1 rounded-xl bg-obsidian/90 border border-sky-400/40 backdrop-blur-md shadow-lg text-[11px] font-mono font-bold text-sky-300 flex items-center gap-1.5">
+                        <i data-lucide="timer" class="w-3.5 h-3.5"></i>
+                        <span id="hud-game-timer">30:00</span>
+                    </div>
                     <div class="px-2.5 py-1 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-mono font-bold text-slate-200 flex items-center gap-1.5">
                         <i data-lucide="radar" class="w-3.5 h-3.5 text-emerald-400"></i>
                         <span id="hud-radar-timer">03:00</span>
@@ -650,11 +742,11 @@
             <div class="pointer-events-auto">
                 <button id="btn-action-capture" onclick="openCaptureModal()" class="px-5 py-3 rounded-2xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2">
                     <i data-lucide="lock-keyhole" class="w-4 h-4"></i>
-                    <span>Capturer</span>
+                    <span id="t-btn-capture">Capturer</span>
                 </button>
                 <button id="btn-action-mycode" onclick="openMyCodeModal()" class="hidden px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2">
                     <i data-lucide="shield-check" class="w-4 h-4"></i>
-                    <span>Mon Code</span>
+                    <span id="t-btn-mycode">Mon Code</span>
                 </button>
             </div>
         </div>
@@ -662,7 +754,7 @@
         <!-- Zone & Settings Panel -->
         <div id="zone-settings-panel" class="hidden fixed bottom-20 left-3 z-[570] w-72 max-w-[90vw] bg-tactical/95 border border-white/15 rounded-3xl p-4 shadow-2xl backdrop-blur-md space-y-3">
             <div class="flex items-center justify-between">
-                <span class="text-xs font-extrabold uppercase tracking-wider text-amber-400">Zone & Carte</span>
+                <span id="t-panel-zone-map" class="text-xs font-extrabold uppercase tracking-wider text-amber-400">Zone & Carte</span>
                 <button onclick="toggleZonePanel()" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
             </div>
 
@@ -708,9 +800,9 @@
             </div>
 
             <div class="pt-2 border-t border-white/10 flex flex-col gap-1.5">
-                <button id="btn-owner-restart" onclick="performGameRestart(true)" class="w-full py-2 rounded-xl bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-extrabold">Recommencer (Owner)</button>
-                <button onclick="returnToLobby()" class="w-full py-2 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-extrabold">Retour au Lobby</button>
-                <button onclick="openLeaveModal()" class="w-full py-2 rounded-xl bg-red-600/90 hover:bg-red-500 text-white text-xs font-extrabold">Quitter la partie</button>
+                <button id="btn-owner-restart" onclick="performGameRestart(true)" class="w-full py-2 rounded-xl bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-extrabold"><span id="t-btn-restart">Recommencer (Owner)</span></button>
+                <button onclick="returnToLobby()" class="w-full py-2 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-extrabold"><span id="t-btn-return-lobby">Retour au Lobby</span></button>
+                <button onclick="openLeaveModal()" class="w-full py-2 rounded-xl bg-red-600/90 hover:bg-red-500 text-white text-xs font-extrabold"><span id="t-btn-leave">Quitter la partie</span></button>
             </div>
         </div>
 
@@ -787,6 +879,41 @@
         </div>
     </div>
 
+    <!-- ==================== MODAL: ALL RUNNERS CAUGHT (20s CONFIRM) ==================== -->
+    <div id="modal-all-caught" class="hidden fixed inset-0 z-[780] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="w-full max-w-sm bg-tactical border border-red-500/50 rounded-3xl p-5 text-center shadow-2xl">
+            <div class="text-xs font-bold uppercase tracking-wider text-red-400 mb-1">Tous les fugitifs capturés !</div>
+            <p id="all-caught-subtitle" class="text-[11px] text-slate-400 mb-2">Confirmation par un chasseur de départ dans :</p>
+            <div id="all-caught-countdown" class="text-4xl font-mono font-extrabold text-amber-400 mb-3">20s</div>
+
+            <!-- Starting Hunters Controls -->
+            <div id="all-caught-host-controls" class="hidden space-y-3">
+                <div class="text-left bg-obsidian/80 border border-white/10 rounded-2xl p-2.5 max-h-40 overflow-y-auto space-y-1.5" id="all-caught-players-list"></div>
+                <div class="flex gap-2">
+                    <button onclick="resumeGameAfterFix()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white">Reprendre</button>
+                    <button onclick="confirmHuntersVictory(true)" class="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-extrabold text-white">Finir (Victoire)</button>
+                </div>
+            </div>
+
+            <div id="all-caught-wait-msg" class="text-xs text-slate-300 font-semibold py-2">
+                En attente de la confirmation d'un chasseur de départ...
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL: GAME OVER / VICTORY ==================== -->
+    <div id="modal-game-over" class="hidden fixed inset-0 z-[790] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+        <div id="game-over-card" class="w-full max-w-xs bg-tactical border border-white/20 rounded-3xl p-6 text-center shadow-2xl">
+            <div id="game-over-icon" class="text-4xl mb-2">🏆</div>
+            <div id="game-over-title" class="text-xl font-extrabold text-white mb-1">Fin de la partie</div>
+            <p id="game-over-desc" class="text-xs text-slate-300 mb-5"></p>
+            <div class="flex flex-col gap-2">
+                <button onclick="closeGameOverModal(); returnToLobby();" class="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white">Retour au Lobby</button>
+                <button onclick="closeGameOverModal(); confirmLeaveGame();" class="w-full py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">Accueil</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         // ==================== GLOBAL STATE ====================
         window.state = {
@@ -794,6 +921,9 @@
             userId: 'u_' + Math.random().toString(36).slice(2, 9),
             pseudo: '',
             role: 'chasseur',
+            initialRole: 'chasseur',
+            allCaughtTimer: null,
+            allCaughtLeftSec: 0,
             roomCode: '',
             isHost: true,
             isDemoMode: false,
@@ -819,6 +949,8 @@
             shrinkActive: false,
             shrinkMinRadius: 150,
             gameStartTs: 0,
+            gameDurationSec: 1800,
+            gameEndedNotified: false,
             radarIntervalSec: 180,
             radarPingDurationSec: 15,
             huntersPingOnly: false,
@@ -861,6 +993,25 @@
                 back: "Retour",
                 zoneConfig: "Zone de jeu",
                 start: "Lancer la partie",
+                lobbyPlayers: "Joueurs dans le lobby",
+                transports: "Transports autorisés",
+                bikes: "Vélos",
+                vehicles: "Motorisés",
+                shrinkTitle: "Zone qui rétrécit",
+                shrinkDelay: "Début du rétrécissement",
+                shrinkPct: "Réduction à chaque étape",
+                gameDuration: "Durée de la partie",
+                pingFreq: "Fréquence du ping",
+                huntersPingOnly: "Chasseurs au ping seulement",
+                waitHost: "En attente que l'Owner lance la partie...",
+                capture: "Capturer",
+                myCode: "Mon Code",
+                panelZoneMap: "Zone & Carte",
+                restart: "Recommencer (Owner)",
+                returnLobby: "Retour au Lobby",
+                leave: "Quitter la partie",
+                yes: "OUI",
+                no: "NON",
             },
             en: {
                 subtitle: "Real-time tactical GPS manhunt game",
@@ -877,6 +1028,25 @@
                 back: "Back",
                 zoneConfig: "Play Zone",
                 start: "Start Game",
+                lobbyPlayers: "Players in lobby",
+                transports: "Allowed transports",
+                bikes: "Bikes",
+                vehicles: "Motorized",
+                shrinkTitle: "Shrinking zone",
+                shrinkDelay: "Shrink starts after",
+                shrinkPct: "Shrink per step",
+                gameDuration: "Game duration",
+                pingFreq: "Ping frequency",
+                huntersPingOnly: "Hunters on ping only",
+                waitHost: "Waiting for Host to start the game...",
+                capture: "Capture",
+                myCode: "My Code",
+                panelZoneMap: "Zone & Map",
+                restart: "Restart (Owner)",
+                returnLobby: "Back to Lobby",
+                leave: "Leave Game",
+                yes: "YES",
+                no: "NO",
             }
         };
 
@@ -898,6 +1068,26 @@
             set('t-btn-back', t.back);
             set('t-zone-config', t.zoneConfig);
             set('t-btn-start', t.start);
+            set('t-lobby-players', t.lobbyPlayers);
+            set('t-transports-title', t.transports);
+            set('t-bikes', t.bikes);
+            set('t-vehicles', t.vehicles);
+            set('t-shrink-title', t.shrinkTitle);
+            set('t-shrink-delay', t.shrinkDelay);
+            set('t-shrink-pct', t.shrinkPct);
+            set('t-game-duration', t.gameDuration);
+            set('t-ping-freq', t.pingFreq);
+            set('t-hunters-ping-only', t.huntersPingOnly);
+            set('t-wait-host', t.waitHost);
+            set('t-btn-capture', t.capture);
+            set('t-btn-mycode', t.myCode);
+            set('t-panel-zone-map', t.panelZoneMap);
+            set('t-btn-restart', t.restart);
+            set('t-btn-return-lobby', t.returnLobby);
+            set('t-btn-leave', t.leave);
+            if (typeof updateTransportUI === 'function') updateTransportUI();
+            if (typeof updateShrinkUI === 'function') updateShrinkUI();
+            if (typeof updateHuntersVisibilityUI === 'function') updateHuntersVisibilityUI();
         }
 
         function toggleLanguage() {
@@ -986,6 +1176,24 @@
                         if (data.userId !== window.state.userId) {
                             showToast(`↩️ ${data.pseudo || 'Un joueur'} est retourné au lobby.`, 'slate');
                         }
+                    } else if (data.type === 'all_runners_caught') {
+                        openAllCaughtModal();
+                    } else if (data.type === 'restore_runner') {
+                        if (window.state.players[data.runnerId]) {
+                            window.state.players[data.runnerId].role = 'fugitif';
+                        }
+                        if (data.runnerId === window.state.userId) {
+                            window.state.role = 'fugitif';
+                            updateRoleUI();
+                        }
+                        updateMapMarkers();
+                        renderAllCaughtPlayersList();
+                    } else if (data.type === 'resume_game_fix') {
+                        closeAllCaughtModal();
+                        showToast("La partie continue ! Des fugitifs ont été remis en jeu.", 'green');
+                    } else if (data.type === 'game_over') {
+                        closeAllCaughtModal();
+                        showGameOverModal(data.winner);
                     } else if (data.type === 'game_restart') {
                         performGameRestart(false);
                     }
@@ -1055,6 +1263,8 @@
         function startGameForAll() {
             window.state.gameStartTs = Date.now();
             window.state.lastShrinkStepApplied = 0;
+            window.state.gameEndedNotified = false;
+            window.state.initialRole = window.state.role;
             window.state.initialZoneRadius = window.state.zoneRadius || 800;
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig('playing');
@@ -1157,10 +1367,11 @@
         }
 
         function updateTransportUI() {
+            const t = I18N[window.state.lang] || I18N.fr;
             const setTxt = (id, allowed) => {
                 const el = document.getElementById(id);
                 if (!el) return;
-                el.textContent = allowed ? 'OUI' : 'NON';
+                el.textContent = allowed ? t.yes : t.no;
                 el.className = allowed ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold';
             };
             setTxt('lobby-bikes-status', window.state.allowBikes);
@@ -1210,6 +1421,16 @@
             }
         }
 
+        function updateGameDurationSettings() {
+            const durEl = document.getElementById('lobby-game-duration');
+            if (durEl) {
+                window.state.gameDurationSec = parseInt(durEl.value, 10) || 1800;
+            }
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+        }
+
         function toggleHuntersPingOnly() {
             window.state.huntersPingOnly = !window.state.huntersPingOnly;
             updateHuntersVisibilityUI();
@@ -1220,18 +1441,20 @@
         }
 
         function updateHuntersVisibilityUI() {
+            const t = I18N[window.state.lang] || I18N.fr;
             const el = document.getElementById('lobby-hunters-ping-status');
             if (!el) return;
-            el.textContent = window.state.huntersPingOnly ? 'OUI' : 'NON';
+            el.textContent = window.state.huntersPingOnly ? t.yes : t.no;
             el.className = window.state.huntersPingOnly ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold';
         }
 
         function updateShrinkUI() {
+            const t = I18N[window.state.lang] || I18N.fr;
             const statusEl = document.getElementById('lobby-shrink-status');
             const optsEl = document.getElementById('lobby-shrink-options');
             const hudBox = document.getElementById('hud-shrink-box');
             if (statusEl) {
-                statusEl.textContent = window.state.shrinkEnabled ? 'OUI' : 'NON';
+                statusEl.textContent = window.state.shrinkEnabled ? t.yes : t.no;
                 statusEl.className = window.state.shrinkEnabled ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold';
             }
             if (optsEl) optsEl.classList.toggle('hidden', !window.state.shrinkEnabled);
@@ -1433,6 +1656,7 @@
             document.getElementById('screen-lobby').classList.add('hidden');
             document.getElementById('screen-game').classList.remove('hidden');
 
+            window.state.initialRole = window.state.role;
             if (!window.state.players[window.state.userId]) {
                 window.state.players[window.state.userId] = {
                     pseudo: window.state.pseudo,
@@ -1767,6 +1991,21 @@
         function syncTimersFromClock() {
             if (!window.state.gameStartTs) return;
             const elapsedSec = Math.max(0, Math.floor((Date.now() - window.state.gameStartTs) / 1000));
+
+            // Game Duration Countdown
+            const gameLeftSec = Math.max(0, (window.state.gameDurationSec || 1800) - elapsedSec);
+            const gmm = String(Math.floor(gameLeftSec / 60)).padStart(2, '0');
+            const gss = String(gameLeftSec % 60).padStart(2, '0');
+            const gameTimerEl = document.getElementById('hud-game-timer');
+            if (gameTimerEl) gameTimerEl.textContent = `${gmm}:${gss}`;
+            if (gameLeftSec === 0 && !window.state.gameEndedNotified) {
+                window.state.gameEndedNotified = true;
+                const remainingRunners = Object.values(window.state.players).filter(p => p.role === 'fugitif').length;
+                const winner = remainingRunners > 0 ? 'fugitif' : 'chasseur';
+                showGameOverModal(winner);
+                broadcastLocalEvent({ type: 'game_over', winner });
+            }
+
             const cycleSec = window.state.radarIntervalSec + window.state.radarPingDurationSec;
             const posInCycle = elapsedSec % cycleSec;
 
@@ -1899,6 +2138,131 @@
             playBeep(660, 0.25);
             showToast(`⚡ ${runnerPseudo} a été capturé par ${hunterPseudo} !`, 'red');
             updateMapMarkers();
+
+            // Vérifier s'il reste des fugitifs en jeu
+            const remainingRunners = Object.values(window.state.players).filter(p => p.role === 'fugitif').length;
+            if (remainingRunners === 0 && !window.state.gameEndedNotified) {
+                openAllCaughtModal();
+                broadcastLocalEvent({ type: 'all_runners_caught' });
+            }
+        }
+
+        // ==================== END OF GAME / ALL RUNNERS CAUGHT (20s) ====================
+        function openAllCaughtModal() {
+            const modal = document.getElementById('modal-all-caught');
+            if (!modal || !modal.classList.contains('hidden')) return;
+            modal.classList.remove('hidden');
+
+            const isStartingHunter = window.state.initialRole === 'chasseur';
+            document.getElementById('all-caught-host-controls')?.classList.toggle('hidden', !isStartingHunter);
+            document.getElementById('all-caught-wait-msg')?.classList.toggle('hidden', isStartingHunter);
+            if (isStartingHunter) renderAllCaughtPlayersList();
+
+            clearInterval(window.state.allCaughtTimer);
+            window.state.allCaughtLeftSec = 20;
+            const cdEl = document.getElementById('all-caught-countdown');
+            if (cdEl) cdEl.textContent = `${window.state.allCaughtLeftSec}s`;
+
+            window.state.allCaughtTimer = setInterval(() => {
+                window.state.allCaughtLeftSec--;
+                if (cdEl) cdEl.textContent = `${Math.max(0, window.state.allCaughtLeftSec)}s`;
+                if (window.state.allCaughtLeftSec <= 0) {
+                    clearInterval(window.state.allCaughtTimer);
+                    if (isStartingHunter) {
+                        confirmHuntersVictory(true);
+                    }
+                }
+            }, 1000);
+        }
+
+        function closeAllCaughtModal() {
+            clearInterval(window.state.allCaughtTimer);
+            document.getElementById('modal-all-caught')?.classList.add('hidden');
+        }
+
+        function renderAllCaughtPlayersList() {
+            const listEl = document.getElementById('all-caught-players-list');
+            if (!listEl) return;
+            const entries = Object.entries(window.state.players);
+            listEl.innerHTML = entries.map(([id, p]) => {
+                const isRunner = p.role === 'fugitif';
+                const btnHtml = isRunner
+                    ? `<span class="text-[10px] font-bold text-emerald-400">Fugitif</span>`
+                    : `<button onclick="restorePlayerAsRunner('${id}')" class="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-400/40 text-emerald-300 text-[10px] font-bold">Remettre Fugitif</button>`;
+                return `<div class="flex items-center justify-between px-2 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white">${p.pseudo}</span>${btnHtml}</div>`;
+            }).join('');
+        }
+
+        function restorePlayerAsRunner(runnerId) {
+            if (!window.state.players[runnerId]) return;
+            window.state.players[runnerId].role = 'fugitif';
+            if (runnerId === window.state.userId) {
+                window.state.role = 'fugitif';
+                updateRoleUI();
+            }
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncMyPlayer();
+            }
+            broadcastLocalEvent({ type: 'restore_runner', runnerId });
+            updateMapMarkers();
+            renderAllCaughtPlayersList();
+        }
+
+        function resumeGameAfterFix() {
+            const remainingRunners = Object.values(window.state.players).filter(p => p.role === 'fugitif').length;
+            if (remainingRunners === 0) {
+                showToast('Remets au moins 1 joueur en Fugitif pour reprendre !', 'amber');
+                return;
+            }
+            closeAllCaughtModal();
+            broadcastLocalEvent({ type: 'resume_game_fix' });
+            showToast('La partie reprend !', 'green');
+        }
+
+        function confirmHuntersVictory(broadcast = false) {
+            closeAllCaughtModal();
+            window.state.gameEndedNotified = true;
+            showGameOverModal('chasseur');
+            if (broadcast) broadcastLocalEvent({ type: 'game_over', winner: 'chasseur' });
+        }
+
+        function showGameOverModal(winner) {
+            const modal = document.getElementById('modal-game-over');
+            if (!modal) return;
+            const runnersWon = winner === 'fugitif';
+            const card = document.getElementById('game-over-card');
+            const titleEl = document.getElementById('game-over-title');
+            const descEl = document.getElementById('game-over-desc');
+
+            if (card) {
+                card.className = runnersWon
+                    ? 'w-full max-w-xs bg-emerald-950/95 border-2 border-emerald-500/80 rounded-3xl p-6 text-center shadow-2xl shadow-emerald-500/20'
+                    : 'w-full max-w-xs bg-red-950/95 border-2 border-red-500/80 rounded-3xl p-6 text-center shadow-2xl shadow-red-500/20';
+            }
+
+            document.getElementById('game-over-icon').textContent = runnersWon ? '🏆' : '💀';
+
+            if (titleEl) {
+                titleEl.className = runnersWon
+                    ? 'text-xl font-extrabold text-emerald-400 mb-1'
+                    : 'text-xl font-extrabold text-red-400 mb-1';
+                titleEl.textContent = runnersWon
+                    ? (window.state.lang === 'en' ? 'Runners Win!' : 'Victoire des Runners !')
+                    : (window.state.lang === 'en' ? 'Runners Defeated!' : 'Défaite des Runners !');
+            }
+
+            if (descEl) {
+                descEl.textContent = runnersWon
+                    ? (window.state.lang === 'en' ? 'Time ran out with runners still free!' : 'Le temps est écoulé et des runners ont survécu !')
+                    : (window.state.lang === 'en' ? 'All runners were caught.' : 'Tous les runners ont été capturés.');
+            }
+
+            playBeep(runnersWon ? 880 : 520, 0.35);
+            modal.classList.remove('hidden');
+        }
+
+        function closeGameOverModal() {
+            document.getElementById('modal-game-over')?.classList.add('hidden');
         }
 
         // ==================== TEAM CHAT ====================
@@ -2043,6 +2407,7 @@
         function performGameRestart(broadcast = false) {
             window.state.gameStartTs = Date.now();
             window.state.lastShrinkStepApplied = 0;
+            window.state.gameEndedNotified = false;
             window.state.radarCountdownSec = window.state.radarIntervalSec;
             window.state.pingActiveSec = 0;
             window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
