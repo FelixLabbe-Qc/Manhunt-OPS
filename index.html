@@ -47,7 +47,6 @@
         import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-        // Remplace ces valeurs par celles de ta console Firebase (Paramètres du projet > Ton app Web)
         const defaultFirebaseConfig = {
             apiKey: "AIzaSyCysn9bYB3xIJ-cJg-IbZyj842rQ8A6a38",
             authDomain: "manhunt-ops.firebaseapp.com",
@@ -95,9 +94,15 @@
                 // Écouter les joueurs en temps réel
                 const playersCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_players`);
                 const unsubPlayers = onSnapshot(playersCol, (snap) => {
+                    const activeIds = new Set();
                     snap.forEach((docSnap) => {
                         const data = docSnap.data();
                         if (!data) return;
+                        if (data.status === 'left') {
+                            delete window.state.players[docSnap.id];
+                            return;
+                        }
+                        activeIds.add(docSnap.id);
                         window.state.players[docSnap.id] = {
                             ...(window.state.players[docSnap.id] || {}),
                             ...data
@@ -107,8 +112,44 @@
                             if (typeof updateRoleUI === 'function') updateRoleUI();
                         }
                     });
+                    Object.keys(window.state.players).forEach((id) => {
+                        if (!activeIds.has(id) && !window.state.players[id]?.isBot && id !== window.state.userId) {
+                            delete window.state.players[id];
+                        }
+                    });
                     if (typeof updateMapMarkers === 'function') updateMapMarkers();
                 }, (err) => console.warn('Firestore players error:', err));
+
+                // Écouter la configuration de la room (zone, transports, rétrécissement, statut, horloge)
+                const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_meta`, 'config');
+                const unsubMeta = onSnapshot(roomDoc, (snap) => {
+                    if (!snap.exists()) return;
+                    const cfg = snap.data();
+                    if (!cfg) return;
+                    if (!window.state.isHost) {
+                        if (cfg.zoneMode) window.state.zoneMode = cfg.zoneMode;
+                        if (Array.isArray(cfg.zoneCenter) && cfg.zoneCenter.length === 2) window.state.zoneCenter = cfg.zoneCenter;
+                        if (typeof cfg.zoneRadius === 'number') window.state.zoneRadius = cfg.zoneRadius;
+                        if (typeof cfg.zoneCityName === 'string') window.state.zoneCityName = cfg.zoneCityName;
+                        if (cfg.zonePolygonJson !== undefined) {
+                            try { window.state.zonePolygon = cfg.zonePolygonJson ? JSON.parse(cfg.zonePolygonJson) : null; } catch (e) { window.state.zonePolygon = null; }
+                        }
+                        if (typeof cfg.allowBikes === 'boolean') window.state.allowBikes = cfg.allowBikes;
+                        if (typeof cfg.allowVehicles === 'boolean') window.state.allowVehicles = cfg.allowVehicles;
+                        if (typeof cfg.shrinkEnabled === 'boolean') window.state.shrinkEnabled = cfg.shrinkEnabled;
+                        if (typeof cfg.shrinkDelaySec === 'number') window.state.shrinkDelaySec = cfg.shrinkDelaySec;
+                        if (typeof cfg.shrinkPercent === 'number') window.state.shrinkPercent = cfg.shrinkPercent;
+                        if (typeof cfg.radarIntervalSec === 'number') window.state.radarIntervalSec = cfg.radarIntervalSec;
+                        if (typeof cfg.gameStartTs === 'number' && cfg.gameStartTs > 0) window.state.gameStartTs = cfg.gameStartTs;
+                        if (typeof updateTransportUI === 'function') updateTransportUI();
+                        if (typeof updateShrinkUI === 'function') updateShrinkUI();
+                        if (typeof drawActiveZone === 'function') drawActiveZone(false);
+                        if (typeof syncTimersFromClock === 'function') syncTimersFromClock();
+                    }
+                    if (cfg.status === 'playing' && !document.getElementById('screen-lobby').classList.contains('hidden')) {
+                        enterGameScreen();
+                    }
+                }, (err) => console.warn('Firestore meta error:', err));
 
                 // Écouter le chat d'équipe en temps réel
                 const chatCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_chat`);
@@ -124,9 +165,9 @@
                     if (typeof renderChatMessages === 'function') renderChatMessages();
                 }, (err) => console.warn('Firestore chat error:', err));
 
-                // Écouter les événements globaux (captures, alertes vitesse, restart)
+                // Écouter les événements globaux
                 const evDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_events`, 'latest');
-                let lastEvTs = Date.now();
+                let lastEvTs = Date.now() - 5000;
                 const unsubEvents = onSnapshot(evDoc, (snap) => {
                     if (!snap.exists()) return;
                     const data = snap.data();
@@ -141,81 +182,55 @@
                             updateMapMarkers();
                         }
                     } else if (data.type === 'game_start') {
+                        if (data.gameStartTs) window.state.gameStartTs = data.gameStartTs;
+                        window.state.lastShrinkStepApplied = 0;
                         if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
                             enterGameScreen();
+                        }
+                    } else if (data.type === 'player_left') {
+                        if (data.userId && window.state.players[data.userId]) {
+                            delete window.state.players[data.userId];
+                            updateMapMarkers();
                         }
                     } else if (data.type === 'game_restart') {
                         performGameRestart(false);
                     }
                 }, (err) => console.warn('Firestore events error:', err));
 
-                // Écouter l'état de la partie (pour éviter le freeze au lancement)
-                const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_meta`, 'state');
-                const unsubRoom = onSnapshot(roomDoc, (snap) => {
-                    if (!snap.exists()) return;
-                    const meta = snap.data();
-                    if (!meta) return;
-                    if (meta.zoneConfig) {
-                        const z = meta.zoneConfig;
-                        window.state.zoneMode = z.zoneMode || 'circle';
-                        if (Array.isArray(z.zoneCenter)) window.state.zoneCenter = z.zoneCenter;
-                        if (typeof z.zoneRadius === 'number') window.state.zoneRadius = z.zoneRadius;
-                        window.state.zoneCityName = z.zoneCityName || '';
-                        window.state.zonePolygon = z.zonePolygonJson ? JSON.parse(z.zonePolygonJson) : null;
-                        if (typeof z.allowBikes === 'boolean') window.state.allowBikes = z.allowBikes;
-                        if (typeof z.allowVehicles === 'boolean') window.state.allowVehicles = z.allowVehicles;
-                        if (typeof z.shrinkEnabled === 'boolean') window.state.shrinkEnabled = z.shrinkEnabled;
-                        if (typeof z.shrinkDelaySec === 'number') window.state.shrinkDelaySec = z.shrinkDelaySec;
-
-                        if (typeof updateTransportUI === 'function') updateTransportUI();
-                        if (typeof updateShrinkUI === 'function') updateShrinkUI();
-                        if (typeof drawActiveZone === 'function' && window.state.map) drawActiveZone(false);
-                    }
-                    if (meta.status === 'playing' && !document.getElementById('screen-lobby').classList.contains('hidden')) {
-                        enterGameScreen();
-                    }
-                }, (err) => console.warn('Firestore room state error:', err));
-
-                this.unsubs = [unsubPlayers, unsubChat, unsubEvents, unsubRoom];
+                this.unsubs = [unsubPlayers, unsubMeta, unsubChat, unsubEvents];
                 this.syncMyPlayer();
-            },
-
-            async setRoomStatus(status) {
-                if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
-                try {
-                    const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_meta`, 'state');
-                    await setDoc(roomDoc, { status, updatedAt: Date.now() }, { merge: true });
-                } catch (e) {
-                    console.warn('Firestore setRoomStatus error:', e);
-                }
-            },
-
-            async syncZoneConfig() {
-                if (!this.enabled || !this.user || !window.state.isHost || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
-                try {
-                    const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_meta`, 'state');
-                    await setDoc(roomDoc, {
-                        zoneConfig: {
-                            zoneMode: window.state.zoneMode,
-                            zoneCenter: window.state.zoneCenter,
-                            zoneRadius: window.state.zoneRadius,
-                            zoneCityName: window.state.zoneCityName || '',
-                            zonePolygonJson: window.state.zonePolygon ? JSON.stringify(window.state.zonePolygon) : null,
-                            allowBikes: window.state.allowBikes,
-                            allowVehicles: window.state.allowVehicles,
-                            shrinkEnabled: window.state.shrinkEnabled,
-                            shrinkDelaySec: window.state.shrinkDelaySec,
-                        },
-                        updatedAt: Date.now()
-                    }, { merge: true });
-                } catch (e) {
-                    console.warn('Firestore syncZoneConfig error:', e);
-                }
+                if (window.state.isHost) this.syncRoomConfig();
             },
 
             leaveRoom() {
                 this.unsubs.forEach(fn => { try { fn(); } catch (e) {} });
                 this.unsubs = [];
+            },
+
+            async syncRoomConfig(statusOverride = null) {
+                if (!this.enabled || !this.user || !window.state.isHost || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
+                try {
+                    const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_meta`, 'config');
+                    const payload = {
+                        zoneMode: window.state.zoneMode,
+                        zoneCenter: window.state.zoneCenter,
+                        zoneRadius: window.state.zoneRadius,
+                        zoneCityName: window.state.zoneCityName || '',
+                        zonePolygonJson: window.state.zonePolygon ? JSON.stringify(window.state.zonePolygon) : '',
+                        allowBikes: window.state.allowBikes,
+                        allowVehicles: window.state.allowVehicles,
+                        shrinkEnabled: window.state.shrinkEnabled,
+                        shrinkDelaySec: window.state.shrinkDelaySec,
+                        shrinkPercent: window.state.shrinkPercent,
+                        radarIntervalSec: window.state.radarIntervalSec,
+                        gameStartTs: window.state.gameStartTs || 0,
+                        updatedAt: Date.now()
+                    };
+                    if (statusOverride) payload.status = statusOverride;
+                    await setDoc(roomDoc, payload, { merge: true });
+                } catch (e) {
+                    console.warn('Firestore syncRoomConfig error:', e);
+                }
             },
 
             async syncMyPlayer() {
@@ -229,10 +244,21 @@
                         lng: window.state.myCoords[1],
                         pin: window.state.myCapturePin,
                         speedExposedUntil: window.state.speedPenaltyUntil || 0,
+                        status: 'online',
                         updatedAt: Date.now()
                     }, { merge: true });
                 } catch (e) {
                     console.warn('Firestore syncMyPlayer error:', e);
+                }
+            },
+
+            async markPlayerLeft() {
+                if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
+                try {
+                    const pRef = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_players`, window.state.userId);
+                    await setDoc(pRef, { status: 'left', leftAt: Date.now(), updatedAt: Date.now() }, { merge: true });
+                } catch (e) {
+                    console.warn('Firestore markPlayerLeft error:', e);
                 }
             },
 
@@ -278,7 +304,6 @@
             z-index: 1;
             background-color: #0b0f17;
         }
-        /* Dark tactical filter for standard OSM tiles */
         .map-dark-filter .leaflet-tile-pane {
             filter: invert(100%) hue-rotate(180deg) brightness(88%) contrast(95%) saturate(85%);
         }
@@ -286,7 +311,6 @@
             background: #0b0f17 !important;
             font-family: 'Inter', sans-serif;
         }
-        /* Radar ping ring animation */
         @keyframes radarPulse {
             0% { transform: scale(0.6); opacity: 0.95; }
             100% { transform: scale(2.8); opacity: 0; }
@@ -308,10 +332,7 @@
             20%, 60% { transform: translateX(-8px); }
             40%, 80% { transform: translateX(8px); }
         }
-        .animate-shake {
-            animation: shakeError 0.35s ease-in-out;
-        }
-        /* Custom scrollbar */
+        .animate-shake { animation: shakeError 0.35s ease-in-out; }
         ::-webkit-scrollbar { width: 5px; height: 5px; }
         ::-webkit-scrollbar-track { background: transparent; }
         ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 999px; }
@@ -319,13 +340,13 @@
 </head>
 <body class="bg-obsidian text-slate-100 select-none">
 
-    <!-- Language Toggle (Always visible top-right on home/lobby) -->
+    <!-- Language Toggle -->
     <button id="lang-toggle-btn" onclick="toggleLanguage()" class="fixed top-3 right-3 z-[700] px-2.5 py-1.5 rounded-xl bg-tactical/90 hover:bg-panel border border-white/15 text-[11px] font-mono font-bold text-slate-200 flex items-center gap-1.5 shadow-lg backdrop-blur-md transition">
         <i data-lucide="globe" class="w-3.5 h-3.5 text-amber-400"></i>
         <span id="lang-toggle-label">FR</span>
     </button>
 
-    <!-- Toast Notification Container -->
+    <!-- Toast Container -->
     <div id="toast-container" class="fixed top-14 left-1/2 -translate-x-1/2 z-[900] flex flex-col gap-2 w-[90%] max-w-sm pointer-events-none"></div>
 
     <!-- Capture Flash Overlay -->
@@ -334,7 +355,6 @@
     <!-- ==================== SCREEN 1: HOME ==================== -->
     <div id="screen-home" class="fixed inset-0 z-[600] flex items-center justify-center p-4 bg-gradient-to-b from-obsidian via-[#0f1624] to-obsidian overflow-y-auto">
         <div class="w-full max-w-md bg-tactical/95 border border-white/10 rounded-3xl p-6 shadow-2xl my-auto">
-            <!-- Header -->
             <div class="text-center mb-6">
                 <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-red-500/15 border border-red-500/30 mb-3">
                     <i data-lucide="crosshair" class="w-7 h-7 text-red-400"></i>
@@ -343,14 +363,12 @@
                 <p id="t-home-subtitle" class="text-xs text-slate-400 mt-1">Chasse à l'homme GPS tactique en temps réel</p>
             </div>
 
-            <!-- Pseudo Input (empty by default) -->
             <div class="mb-4">
                 <label id="t-pseudo-label" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Ton Pseudo</label>
                 <input id="input-pseudo" type="text" maxlength="16" value="" placeholder="Ex: Phantom, Viper..." autocomplete="off"
                     class="w-full px-4 py-3 rounded-xl bg-obsidian border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-medium text-white placeholder-slate-500 transition">
             </div>
 
-            <!-- Create / Join Buttons -->
             <button onclick="createLobby()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-bold text-sm shadow-lg shadow-red-600/25 flex items-center justify-center gap-2 mb-3 transition active:scale-[0.98]">
                 <i data-lucide="plus-circle" class="w-4 h-4"></i>
                 <span id="t-btn-create">Créer une partie</span>
@@ -364,10 +382,15 @@
                 </button>
             </div>
 
-            <!-- Demo Mode Button -->
             <button onclick="startDemoGame()" class="w-full py-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 font-semibold text-xs flex items-center justify-center gap-2 transition">
                 <i data-lucide="play" class="w-3.5 h-3.5"></i>
                 <span id="t-btn-demo">Mode Démo (Tester à l'intérieur)</span>
+            </button>
+
+            <!-- Reconnect Button (5 min window) -->
+            <button id="btn-reconnect-game" onclick="reconnectPreviousGame()" class="hidden w-full mt-3 py-2.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-400/50 text-sky-300 font-bold text-xs flex items-center justify-center gap-2 transition">
+                <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+                <span id="reconnect-label">Rejoindre la partie précédente</span>
             </button>
         </div>
     </div>
@@ -375,7 +398,6 @@
     <!-- ==================== SCREEN 2: LOBBY ==================== -->
     <div id="screen-lobby" class="hidden fixed inset-0 z-[600] flex items-center justify-center p-4 bg-gradient-to-b from-obsidian via-[#0f1624] to-obsidian overflow-y-auto">
         <div class="w-full max-w-md bg-tactical/95 border border-white/10 rounded-3xl p-5 shadow-2xl my-auto">
-            <!-- Lobby Header -->
             <div class="flex items-center justify-between mb-4">
                 <div>
                     <div id="t-lobby-code-lbl" class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Code du Lobby</div>
@@ -422,97 +444,117 @@
                 <div id="lobby-players-list" class="space-y-1.5 max-h-28 overflow-y-auto"></div>
             </div>
 
-            <!-- Host-Only Settings Wrapper -->
+            <!-- Host-only Settings -->
             <div id="lobby-host-settings">
-            <!-- Zone Config in Lobby -->
-            <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
-                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
-                    <i data-lucide="map-pin" class="w-3.5 h-3.5 text-amber-400"></i>
-                    <span id="t-zone-config">Zone de jeu</span>
-                </div>
-                <div class="grid grid-cols-2 gap-2 mb-2.5">
-                    <button id="lobby-zone-circle-btn" onclick="setZoneMode('circle')" class="py-2 rounded-xl text-xs font-bold bg-amber-500/20 border border-amber-400 text-amber-300 transition">Cercle</button>
-                    <button id="lobby-zone-city-btn" onclick="setZoneMode('city')" class="py-2 rounded-xl text-xs font-bold bg-panel border border-white/10 text-slate-300 transition">Ville entière</button>
-                </div>
-
-                <!-- Quick My Location Actions -->
-                <div class="grid grid-cols-2 gap-2 mb-2.5">
-                    <button onclick="setZoneAroundCurrentLocation('circle')" class="py-1.5 px-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
-                        <i data-lucide="locate-fixed" class="w-3.5 h-3.5"></i>
-                        <span>Cercle ici</span>
-                    </button>
-                    <button onclick="setZoneAroundCurrentLocation('city')" class="py-1.5 px-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
-                        <i data-lucide="map" class="w-3.5 h-3.5"></i>
-                        <span>Ma ville</span>
-                    </button>
-                </div>
-
-                <!-- Circle radius slider -->
-                <div id="lobby-circle-controls">
-                    <div class="flex justify-between text-[11px] text-slate-400 mb-1">
-                        <span>Rayon</span>
-                        <span id="lobby-radius-label" class="font-mono text-amber-400 font-bold">800 m</span>
+                <!-- Zone Config -->
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
+                        <i data-lucide="map-pin" class="w-3.5 h-3.5 text-amber-400"></i>
+                        <span id="t-zone-config">Zone de jeu</span>
                     </div>
-                    <input id="lobby-radius-slider" type="range" min="100" max="5000" step="50" value="800" oninput="updateCircleRadius(this.value)" class="w-full accent-amber-400">
-                </div>
-
-                <!-- City autocomplete -->
-                <div id="lobby-city-controls" class="hidden relative">
-                    <div class="flex gap-1.5">
-                        <input id="lobby-city-input" type="text" placeholder="Rechercher une ville..." oninput="handleCityAutocomplete(this.value, 'lobby')"
-                            class="flex-1 px-3 py-2 rounded-xl bg-panel border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400">
-                        <button onclick="searchCityBoundary('lobby')" class="px-3 py-2 rounded-xl bg-amber-500 text-obsidian font-bold text-xs">OK</button>
+                    <div class="grid grid-cols-2 gap-2 mb-2.5">
+                        <button id="lobby-zone-circle-btn" onclick="setZoneMode('circle')" class="py-2 rounded-xl text-xs font-bold bg-amber-500/20 border border-amber-400 text-amber-300 transition">Cercle</button>
+                        <button id="lobby-zone-city-btn" onclick="setZoneMode('city')" class="py-2 rounded-xl text-xs font-bold bg-panel border border-white/10 text-slate-300 transition">Ville entière</button>
                     </div>
-                    <div id="lobby-city-suggestions" class="hidden absolute left-0 right-0 top-10 z-50 bg-panel border border-white/15 rounded-xl overflow-hidden shadow-2xl max-h-40 overflow-y-auto"></div>
-                </div>
-            </div>
 
-            <!-- Transport Rules -->
-            <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
-                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Transports autorisés</div>
-                <div class="grid grid-cols-2 gap-2">
-                    <button id="lobby-bikes-btn" onclick="toggleTransport('bikes')" class="py-2 px-3 rounded-xl border border-white/10 bg-panel text-xs font-bold flex items-center justify-between transition">
-                        <span class="flex items-center gap-1.5"><i data-lucide="bike" class="w-3.5 h-3.5"></i> Vélos</span>
-                        <span id="lobby-bikes-status" class="text-red-400">NON</span>
-                    </button>
-                    <button id="lobby-vehicles-btn" onclick="toggleTransport('vehicles')" class="py-2 px-3 rounded-xl border border-white/10 bg-panel text-xs font-bold flex items-center justify-between transition">
-                        <span class="flex items-center gap-1.5"><i data-lucide="car" class="w-3.5 h-3.5"></i> Motorisés</span>
-                        <span id="lobby-vehicles-status" class="text-red-400">NON</span>
-                    </button>
-                </div>
-            </div>
-
-            <!-- Shrinking Zone Option -->
-            <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4">
-                <div class="flex items-center justify-between">
-                    <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                        <i data-lucide="shrink" class="w-3.5 h-3.5 text-amber-400"></i>
-                        <span>Zone qui rétrécit</span>
+                    <div class="grid grid-cols-2 gap-2 mb-2.5">
+                        <button onclick="setZoneAroundCurrentLocation('circle')" class="py-1.5 px-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
+                            <i data-lucide="locate-fixed" class="w-3.5 h-3.5"></i>
+                            <span>Cercle ici</span>
+                        </button>
+                        <button onclick="setZoneAroundCurrentLocation('city')" class="py-1.5 px-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
+                            <i data-lucide="map" class="w-3.5 h-3.5"></i>
+                            <span>Ma ville</span>
+                        </button>
                     </div>
-                    <button id="lobby-shrink-btn" onclick="toggleShrinkZone()" class="px-3 py-1 rounded-xl border border-white/10 bg-panel text-[11px] font-bold text-red-400 transition">
-                        <span id="lobby-shrink-status">NON</span>
-                    </button>
+
+                    <div id="lobby-circle-controls">
+                        <div class="flex justify-between text-[11px] text-slate-400 mb-1">
+                            <span>Rayon</span>
+                            <span id="lobby-radius-label" class="font-mono text-amber-400 font-bold">800 m</span>
+                        </div>
+                        <input id="lobby-radius-slider" type="range" min="100" max="5000" step="50" value="800" oninput="updateCircleRadius(this.value)" class="w-full accent-amber-400">
+                    </div>
+
+                    <div id="lobby-city-controls" class="hidden relative">
+                        <div class="flex gap-1.5">
+                            <input id="lobby-city-input" type="text" placeholder="Rechercher une ville..." oninput="handleCityAutocomplete(this.value, 'lobby')"
+                                class="flex-1 px-3 py-2 rounded-xl bg-panel border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400">
+                            <button onclick="searchCityBoundary('lobby')" class="px-3 py-2 rounded-xl bg-amber-500 text-obsidian font-bold text-xs">OK</button>
+                        </div>
+                        <div id="lobby-city-suggestions" class="hidden absolute left-0 right-0 top-10 z-50 bg-panel border border-white/15 rounded-xl overflow-hidden shadow-2xl max-h-40 overflow-y-auto"></div>
+                    </div>
                 </div>
-                <div id="lobby-shrink-options" class="hidden mt-2.5 pt-2.5 border-t border-white/10 space-y-2">
-                    <div class="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Début du rétrécissement</span>
-                        <select id="lobby-shrink-delay" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
-                            <option value="120">2 min (test)</option>
+
+                <!-- Transport Rules -->
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">Transports autorisés</div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button onclick="toggleTransport('bikes')" class="py-2 px-3 rounded-xl border border-white/10 bg-panel text-xs font-bold flex items-center justify-between transition">
+                            <span class="flex items-center gap-1.5"><i data-lucide="bike" class="w-3.5 h-3.5"></i> Vélos</span>
+                            <span id="lobby-bikes-status" class="text-red-400">NON</span>
+                        </button>
+                        <button onclick="toggleTransport('vehicles')" class="py-2 px-3 rounded-xl border border-white/10 bg-panel text-xs font-bold flex items-center justify-between transition">
+                            <span class="flex items-center gap-1.5"><i data-lucide="car" class="w-3.5 h-3.5"></i> Motorisés</span>
+                            <span id="lobby-vehicles-status" class="text-red-400">NON</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Shrinking Zone -->
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                            <i data-lucide="shrink" class="w-3.5 h-3.5 text-amber-400"></i>
+                            <span>Zone qui rétrécit</span>
+                        </div>
+                        <button onclick="toggleShrinkZone()" class="px-3 py-1 rounded-xl border border-white/10 bg-panel text-[11px] font-bold text-red-400 transition">
+                            <span id="lobby-shrink-status">NON</span>
+                        </button>
+                    </div>
+                    <div id="lobby-shrink-options" class="hidden mt-2.5 pt-2.5 border-t border-white/10 space-y-2">
+                        <div class="flex items-center justify-between text-[11px] text-slate-400">
+                            <span>Début du rétrécissement</span>
+                            <select id="lobby-shrink-delay" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
+                                <option value="120">2 min (test)</option>
+                                <option value="300">5 min</option>
+                                <option value="600" selected>10 min</option>
+                                <option value="900">15 min</option>
+                                <option value="1200">20 min</option>
+                            </select>
+                        </div>
+                        <div class="flex items-center justify-between text-[11px] text-slate-400">
+                            <span>Réduction à chaque étape</span>
+                            <select id="lobby-shrink-percent" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
+                                <option value="10">-10% / 2 min</option>
+                                <option value="15">-15% / 2 min</option>
+                                <option value="20" selected>-20% / 2 min</option>
+                                <option value="25">-25% / 2 min</option>
+                                <option value="30">-30% / 2 min</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Radar Ping Frequency -->
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4">
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <span class="flex items-center gap-1.5 font-bold uppercase tracking-wider">
+                            <i data-lucide="radar" class="w-3.5 h-3.5 text-emerald-400"></i>
+                            <span>Fréquence du ping</span>
+                        </span>
+                        <select id="lobby-radar-interval" onchange="updateRadarSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-emerald-300 focus:outline-none">
+                            <option value="60">1 min</option>
+                            <option value="120">2 min</option>
+                            <option value="180" selected>3 min</option>
                             <option value="300">5 min</option>
-                            <option value="600" selected>10 min</option>
-                            <option value="900">15 min</option>
-                            <option value="1200">20 min</option>
+                            <option value="600">10 min</option>
                         </select>
                     </div>
-                    <div class="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Vitesse</span>
-                        <span class="font-mono text-amber-400 font-bold">-20% / 2 min</span>
-                    </div>
                 </div>
             </div>
-            </div>
 
-            <!-- Start Game Button -->
+            <!-- Start Game Button (Owner only) -->
             <button id="btn-lobby-start" onclick="startGameForAll()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition">
                 <i data-lucide="radar" class="w-4 h-4"></i>
                 <span id="t-btn-start">Lancer la partie</span>
@@ -525,7 +567,6 @@
 
     <!-- ==================== SCREEN 3: GAME (MAP & HUD) ==================== -->
     <div id="screen-game" class="hidden fixed inset-0 z-[500]">
-        <!-- Leaflet Map -->
         <div id="map" class="map-dark-filter"></div>
 
         <!-- Top HUD -->
@@ -648,6 +689,7 @@
 
             <div class="pt-2 border-t border-white/10 flex flex-col gap-1.5">
                 <button id="btn-owner-restart" onclick="performGameRestart(true)" class="w-full py-2 rounded-xl bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-extrabold">Recommencer (Owner)</button>
+                <button onclick="returnToLobby()" class="w-full py-2 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-extrabold">Retour au Lobby</button>
                 <button onclick="openLeaveModal()" class="w-full py-2 rounded-xl bg-red-600/90 hover:bg-red-500 text-white text-xs font-extrabold">Quitter la partie</button>
             </div>
         </div>
@@ -714,10 +756,13 @@
     <div id="modal-leave" class="hidden fixed inset-0 z-[760] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
         <div class="w-full max-w-xs bg-tactical border border-white/15 rounded-3xl p-5 text-center shadow-2xl">
             <div class="text-sm font-extrabold text-white mb-2">Quitter la partie ?</div>
-            <p class="text-xs text-slate-400 mb-4">Tu retourneras à l'écran d'accueil.</p>
-            <div class="flex gap-2">
-                <button onclick="closeLeaveModal()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">Annuler</button>
-                <button onclick="confirmLeaveGame()" class="flex-1 py-2.5 rounded-xl bg-red-600 text-xs font-extrabold text-white">Quitter</button>
+            <p class="text-xs text-slate-400 mb-4">Tu peux retourner au lobby ou quitter vers l'accueil.</p>
+            <div class="flex flex-col gap-2">
+                <button onclick="closeLeaveModal(); returnToLobby();" class="w-full py-2.5 rounded-xl bg-sky-600 text-xs font-extrabold text-white">Retour au Lobby</button>
+                <div class="flex gap-2">
+                    <button onclick="closeLeaveModal()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">Annuler</button>
+                    <button onclick="confirmLeaveGame()" class="flex-1 py-2.5 rounded-xl bg-red-600 text-xs font-extrabold text-white">Quitter</button>
+                </div>
             </div>
         </div>
     </div>
@@ -732,6 +777,8 @@
             roomCode: '',
             isHost: true,
             isDemoMode: false,
+            reconnectSession: null,
+            reconnectTimer: null,
             myCapturePin: String(Math.floor(1000 + Math.random() * 9000)),
             keypadBuffer: '',
             allowBikes: false,
@@ -746,9 +793,14 @@
             shrinkEnabled: false,
             shrinkDelaySec: 600,
             shrinkIntervalSec: 120,
+            shrinkPercent: 20,
             shrinkCountdownSec: 600,
             shrinkActive: false,
             shrinkMinRadius: 150,
+            gameStartTs: 0,
+            radarIntervalSec: 180,
+            radarPingDurationSec: 15,
+            lastShrinkStepApplied: 0,
             radarCountdownSec: 180,
             pingActiveSec: 0,
             currentSpeedKmh: 0,
@@ -896,8 +948,15 @@
                             updateMapMarkers();
                         }
                     } else if (data.type === 'game_start') {
+                        if (data.gameStartTs) window.state.gameStartTs = data.gameStartTs;
+                        window.state.lastShrinkStepApplied = 0;
                         if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
                             enterGameScreen();
+                        }
+                    } else if (data.type === 'player_left') {
+                        if (data.userId && window.state.players[data.userId]) {
+                            delete window.state.players[data.userId];
+                            updateMapMarkers();
                         }
                     } else if (data.type === 'game_restart') {
                         performGameRestart(false);
@@ -966,11 +1025,12 @@
         }
 
         function startGameForAll() {
+            window.state.gameStartTs = Date.now();
+            window.state.lastShrinkStepApplied = 0;
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncZoneConfig();
-                window.firebaseSync.setRoomStatus('playing');
+                window.firebaseSync.syncRoomConfig('playing');
             }
-            broadcastLocalEvent({ type: 'game_start' });
+            broadcastLocalEvent({ type: 'game_start', gameStartTs: window.state.gameStartTs });
             enterGameScreen();
         }
 
@@ -1000,6 +1060,7 @@
             window.state.isDemoMode = true;
             window.state.isHost = true;
             window.state.roomCode = 'DEMO';
+            window.state.gameStartTs = Date.now();
             window.state.players = {
                 [window.state.userId]: { pseudo: window.state.pseudo, role: window.state.role, lat: 45.534, lng: -73.208, pin: window.state.myCapturePin },
                 'bot_ghost': { pseudo: 'Ghost', role: 'fugitif', lat: 45.5365, lng: -73.204, isBot: true, pin: '4829' },
@@ -1027,17 +1088,14 @@
             selectRole(window.state.role);
             renderLobbyPlayers();
 
+            const hostSettings = document.getElementById('lobby-host-settings');
             const startBtn = document.getElementById('btn-lobby-start');
             const waitMsg = document.getElementById('lobby-wait-host');
-            const hostSettings = document.getElementById('lobby-host-settings');
+            if (hostSettings) hostSettings.classList.toggle('hidden', !window.state.isHost);
             if (startBtn) startBtn.classList.toggle('hidden', !window.state.isHost);
             if (waitMsg) waitMsg.classList.toggle('hidden', window.state.isHost);
-            if (hostSettings) hostSettings.classList.toggle('hidden', !window.state.isHost);
 
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                if (window.state.isHost) {
-                    window.firebaseSync.setRoomStatus('lobby');
-                }
                 window.firebaseSync.joinRoom(window.state.roomCode);
             }
 
@@ -1048,6 +1106,7 @@
                 new QRCode(qrEl, { text: url, width: 132, height: 132 });
             } catch (e) {}
             updateTransportUI();
+            updateShrinkUI();
             if (window.lucide) lucide.createIcons();
         }
 
@@ -1062,8 +1121,8 @@
             if (type === 'bikes') window.state.allowBikes = !window.state.allowBikes;
             if (type === 'vehicles') window.state.allowVehicles = !window.state.allowVehicles;
             updateTransportUI();
-            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncZoneConfig();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
             }
         }
 
@@ -1089,20 +1148,35 @@
         function toggleShrinkZone() {
             window.state.shrinkEnabled = !window.state.shrinkEnabled;
             updateShrinkUI();
-            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncZoneConfig();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
             }
         }
 
         function updateShrinkSettings() {
             const delayEl = document.getElementById('lobby-shrink-delay');
+            const pctEl = document.getElementById('lobby-shrink-percent');
             if (delayEl) {
                 window.state.shrinkDelaySec = parseInt(delayEl.value, 10) || 600;
                 window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
             }
+            if (pctEl) {
+                window.state.shrinkPercent = parseInt(pctEl.value, 10) || 20;
+            }
             updateShrinkUI();
-            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncZoneConfig();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+        }
+
+        function updateRadarSettings() {
+            const radarEl = document.getElementById('lobby-radar-interval');
+            if (radarEl) {
+                window.state.radarIntervalSec = parseInt(radarEl.value, 10) || 180;
+                window.state.radarCountdownSec = window.state.radarIntervalSec;
+            }
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
             }
         }
 
@@ -1126,7 +1200,8 @@
                     window.state.zoneRadius = 2000;
                 }
             }
-            const nextRadius = Math.max(window.state.shrinkMinRadius, Math.round(window.state.zoneRadius * 0.8));
+            const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 20) / 100);
+            const nextRadius = Math.max(window.state.shrinkMinRadius, Math.round(window.state.zoneRadius * factor));
             if (nextRadius < window.state.zoneRadius) {
                 window.state.zoneRadius = nextRadius;
                 const lobbySlider = document.getElementById('lobby-radius-slider');
@@ -1139,11 +1214,11 @@
                 if (mapLbl) mapLbl.textContent = `${nextRadius} m`;
                 drawActiveZone(false);
                 checkPlayerZoneStatus();
-                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                    window.firebaseSync.syncZoneConfig();
-                }
                 playBeep(520, 0.22);
                 showToast(`📉 La zone rétrécit ! Nouveau rayon : ${nextRadius} m`, 'amber');
+                if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncRoomConfig();
+                }
             }
         }
 
@@ -1151,25 +1226,29 @@
         function setZoneMode(mode) {
             window.state.zoneMode = mode;
             const isCircle = mode === 'circle';
-            document.getElementById('lobby-circle-controls').classList.toggle('hidden', !isCircle);
-            document.getElementById('lobby-city-controls').classList.toggle('hidden', isCircle);
-            document.getElementById('map-circle-controls').classList.toggle('hidden', !isCircle);
-            document.getElementById('map-city-controls').classList.toggle('hidden', isCircle);
+            document.getElementById('lobby-circle-controls')?.classList.toggle('hidden', !isCircle);
+            document.getElementById('lobby-city-controls')?.classList.toggle('hidden', isCircle);
+            document.getElementById('map-circle-controls')?.classList.toggle('hidden', !isCircle);
+            document.getElementById('map-city-controls')?.classList.toggle('hidden', isCircle);
             drawActiveZone(false);
-            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncZoneConfig();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
             }
         }
 
         function updateCircleRadius(val) {
             window.state.zoneRadius = parseInt(val, 10);
-            document.getElementById('lobby-radius-label').textContent = `${window.state.zoneRadius} m`;
-            document.getElementById('map-radius-label').textContent = `${window.state.zoneRadius} m`;
-            document.getElementById('lobby-radius-slider').value = window.state.zoneRadius;
-            document.getElementById('map-radius-slider').value = window.state.zoneRadius;
+            const lLbl = document.getElementById('lobby-radius-label');
+            const mLbl = document.getElementById('map-radius-label');
+            const lSld = document.getElementById('lobby-radius-slider');
+            const mSld = document.getElementById('map-radius-slider');
+            if (lLbl) lLbl.textContent = `${window.state.zoneRadius} m`;
+            if (mLbl) mLbl.textContent = `${window.state.zoneRadius} m`;
+            if (lSld) lSld.value = window.state.zoneRadius;
+            if (mSld) mSld.value = window.state.zoneRadius;
             drawActiveZone(false);
-            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncZoneConfig();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
             }
         }
 
@@ -1228,10 +1307,10 @@
                     window.state.zoneRadius = 2000;
                 }
                 drawActiveZone(true);
-                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                    window.firebaseSync.syncZoneConfig();
-                }
                 showToast(`Zone réglée : ${window.state.zoneCityName}`, 'green');
+                if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncRoomConfig();
+                }
             } catch (e) {
                 showToast('Erreur de recherche de ville.', 'red');
             }
@@ -1269,9 +1348,6 @@
                 window.state.zonePolygon = null;
                 setZoneMode('circle');
                 drawActiveZone(true);
-                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                    window.firebaseSync.syncZoneConfig();
-                }
                 showToast(`Cercle centré sur ta position (${window.state.zoneRadius} m) !`, 'green');
                 return;
             }
@@ -1318,6 +1394,7 @@
             updateRoleUI();
             updateTransportUI();
             updateShrinkUI();
+            if (!window.state.gameStartTs) window.state.gameStartTs = Date.now();
             window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
             window.state.shrinkActive = false;
             document.getElementById('hud-room-code').textContent = window.state.roomCode;
@@ -1547,6 +1624,9 @@
 
         function startGPSTracking() {
             if (!navigator.geolocation || window.state.isDemoMode) return;
+            if (window.state.gpsWatchId !== null) {
+                navigator.geolocation.clearWatch(window.state.gpsWatchId);
+            }
             window.state.gpsWatchId = navigator.geolocation.watchPosition(
                 (pos) => {
                     const { latitude, longitude, speed } = pos.coords;
@@ -1567,7 +1647,7 @@
             );
         }
 
-        // ==================== DEMO BOTS & RADAR TIMER ====================
+        // ==================== DEMO BOTS & CLOCK-SYNCED RADAR TIMER ====================
         function simulateGpsStep() {
             const dLat = (Math.random() - 0.5) * 0.0012;
             const dLng = (Math.random() - 0.5) * 0.0012;
@@ -1593,45 +1673,68 @@
             }, 3000);
         }
 
-        function startRadarTimerLoop() {
-            clearInterval(window.state.radarInterval);
-            window.state.radarInterval = setInterval(() => {
-                if (window.state.pingActiveSec > 0) {
-                    window.state.pingActiveSec--;
-                    if (window.state.pingActiveSec === 0) {
-                        document.getElementById('ping-alert-banner')?.classList.add('hidden');
-                        updateMapMarkers();
-                    }
-                } else {
-                    window.state.radarCountdownSec--;
-                    if (window.state.radarCountdownSec <= 0) {
-                        triggerRadarPing();
-                    }
-                }
-                const mm = String(Math.floor(window.state.radarCountdownSec / 60)).padStart(2, '0');
-                const ss = String(window.state.radarCountdownSec % 60).padStart(2, '0');
-                const timerEl = document.getElementById('hud-radar-timer');
-                if (timerEl) timerEl.textContent = window.state.pingActiveSec > 0 ? `PING ${window.state.pingActiveSec}s` : `${mm}:${ss}`;
+        function syncTimersFromClock() {
+            if (!window.state.gameStartTs) return;
+            const elapsedSec = Math.max(0, Math.floor((Date.now() - window.state.gameStartTs) / 1000));
+            const cycleSec = window.state.radarIntervalSec + window.state.radarPingDurationSec;
+            const posInCycle = elapsedSec % cycleSec;
 
-                // Shrinking Zone Countdown
-                if (window.state.shrinkEnabled) {
-                    window.state.shrinkCountdownSec--;
-                    if (window.state.shrinkCountdownSec <= 0) {
+            const wasPingActive = window.state.pingActiveSec > 0;
+            if (elapsedSec > 0 && posInCycle < window.state.radarPingDurationSec && elapsedSec >= window.state.radarIntervalSec) {
+                window.state.pingActiveSec = window.state.radarPingDurationSec - posInCycle;
+                window.state.radarCountdownSec = 0;
+                if (!wasPingActive) {
+                    playBeep(920, 0.18);
+                    document.getElementById('ping-alert-banner')?.classList.remove('hidden');
+                    updateMapMarkers();
+                }
+            } else {
+                window.state.pingActiveSec = 0;
+                window.state.radarCountdownSec = Math.max(0, cycleSec - posInCycle);
+                if (wasPingActive) {
+                    document.getElementById('ping-alert-banner')?.classList.add('hidden');
+                    updateMapMarkers();
+                }
+            }
+
+            const mm = String(Math.floor(window.state.radarCountdownSec / 60)).padStart(2, '0');
+            const ss = String(window.state.radarCountdownSec % 60).padStart(2, '0');
+            const timerEl = document.getElementById('hud-radar-timer');
+            if (timerEl) timerEl.textContent = window.state.pingActiveSec > 0 ? `PING ${window.state.pingActiveSec}s` : `${mm}:${ss}`;
+
+            // Shrinking Zone synced to gameStartTs
+            if (window.state.shrinkEnabled) {
+                const delay = window.state.shrinkDelaySec;
+                const interval = window.state.shrinkIntervalSec;
+                let shrinkLeft = 0;
+                if (elapsedSec < delay) {
+                    shrinkLeft = delay - elapsedSec;
+                } else {
+                    const stepIndex = Math.floor((elapsedSec - delay) / interval) + 1;
+                    if (window.state.isHost && stepIndex > window.state.lastShrinkStepApplied) {
+                        window.state.lastShrinkStepApplied = stepIndex;
                         window.state.shrinkActive = true;
                         triggerZoneShrinkStep();
-                        window.state.shrinkCountdownSec = window.state.shrinkIntervalSec;
                     }
-                    const smm = String(Math.floor(Math.max(0, window.state.shrinkCountdownSec) / 60)).padStart(2, '0');
-                    const sss = String(Math.max(0, window.state.shrinkCountdownSec) % 60).padStart(2, '0');
-                    const shrinkTimerEl = document.getElementById('hud-shrink-timer');
-                    if (shrinkTimerEl) shrinkTimerEl.textContent = `${smm}:${sss}`;
+                    const nextStepAt = delay + stepIndex * interval;
+                    shrinkLeft = Math.max(0, nextStepAt - elapsedSec);
                 }
-            }, 1000);
+                window.state.shrinkCountdownSec = shrinkLeft;
+                const smm = String(Math.floor(shrinkLeft / 60)).padStart(2, '0');
+                const sss = String(shrinkLeft % 60).padStart(2, '0');
+                const shrinkTimerEl = document.getElementById('hud-shrink-timer');
+                if (shrinkTimerEl) shrinkTimerEl.textContent = `${smm}:${sss}`;
+            }
+        }
+
+        function startRadarTimerLoop() {
+            clearInterval(window.state.radarInterval);
+            syncTimersFromClock();
+            window.state.radarInterval = setInterval(syncTimersFromClock, 1000);
         }
 
         function triggerRadarPing() {
-            window.state.pingActiveSec = 15;
-            window.state.radarCountdownSec = 180;
+            window.state.pingActiveSec = window.state.radarPingDurationSec;
             playBeep(920, 0.18);
             document.getElementById('ping-alert-banner')?.classList.remove('hidden');
             updateMapMarkers();
@@ -1738,12 +1841,98 @@
             broadcastLocalEvent(msg);
         }
 
-        // ==================== LEAVE & RESTART ====================
+        // ==================== RECONNECT, RETURN TO LOBBY & RESTART ====================
+        function saveReconnectSession() {
+            if (!window.state.roomCode || window.state.roomCode === 'DEMO') return;
+            window.state.reconnectSession = {
+                roomCode: window.state.roomCode,
+                userId: window.state.userId,
+                pseudo: window.state.pseudo,
+                role: window.state.role,
+                myCapturePin: window.state.myCapturePin,
+                isHost: window.state.isHost,
+                expiresAt: Date.now() + 5 * 60 * 1000
+            };
+            updateReconnectButton();
+        }
+
+        function updateReconnectButton() {
+            const btn = document.getElementById('btn-reconnect-game');
+            const lbl = document.getElementById('reconnect-label');
+            if (!btn || !lbl) return;
+            clearInterval(window.state.reconnectTimer);
+            const s = window.state.reconnectSession;
+            if (!s || Date.now() >= s.expiresAt) {
+                btn.classList.add('hidden');
+                window.state.reconnectSession = null;
+                return;
+            }
+            const tick = () => {
+                const leftSec = Math.max(0, Math.ceil((s.expiresAt - Date.now()) / 1000));
+                if (leftSec <= 0) {
+                    btn.classList.add('hidden');
+                    window.state.reconnectSession = null;
+                    clearInterval(window.state.reconnectTimer);
+                    return;
+                }
+                const mm = String(Math.floor(leftSec / 60)).padStart(2, '0');
+                const ss = String(leftSec % 60).padStart(2, '0');
+                lbl.textContent = `Rejoindre ${s.roomCode} (${mm}:${ss})`;
+                btn.classList.remove('hidden');
+            };
+            tick();
+            window.state.reconnectTimer = setInterval(tick, 1000);
+        }
+
+        function reconnectPreviousGame() {
+            const s = window.state.reconnectSession;
+            if (!s || Date.now() >= s.expiresAt) {
+                showToast('Le délai de reconnexion a expiré.', 'amber');
+                updateReconnectButton();
+                return;
+            }
+            window.state.roomCode = s.roomCode;
+            window.state.userId = s.userId;
+            window.state.pseudo = s.pseudo;
+            window.state.role = s.role;
+            window.state.myCapturePin = s.myCapturePin;
+            window.state.isHost = s.isHost;
+            window.state.reconnectSession = null;
+            clearInterval(window.state.reconnectTimer);
+            document.getElementById('btn-reconnect-game')?.classList.add('hidden');
+            enterGameScreen();
+            showToast('Reconnecté à la partie !', 'green');
+        }
+
+        function returnToLobby() {
+            clearInterval(window.state.radarInterval);
+            clearInterval(window.state.demoBotInterval);
+            if (window.state.gpsWatchId !== null && navigator.geolocation) {
+                navigator.geolocation.clearWatch(window.state.gpsWatchId);
+                window.state.gpsWatchId = null;
+            }
+            document.getElementById('ping-alert-banner')?.classList.add('hidden');
+            document.getElementById('out-of-zone-banner')?.classList.add('hidden');
+            document.getElementById('speed-warning-banner')?.classList.add('hidden');
+            document.getElementById('zone-settings-panel')?.classList.add('hidden');
+            document.getElementById('chat-panel')?.classList.add('hidden');
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig('lobby');
+            }
+            showLobbyScreen();
+            showToast('De retour dans le lobby !', 'slate');
+        }
+
         function openLeaveModal() { document.getElementById('modal-leave').classList.remove('hidden'); }
         function closeLeaveModal() { document.getElementById('modal-leave').classList.add('hidden'); }
         function confirmLeaveGame() {
             closeLeaveModal();
-            if (window.firebaseSync) window.firebaseSync.leaveRoom();
+            saveReconnectSession();
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.markPlayerLeft();
+                broadcastLocalEvent({ type: 'player_left', userId: window.state.userId });
+                window.firebaseSync.leaveRoom();
+            }
             clearInterval(window.state.radarInterval);
             clearInterval(window.state.demoBotInterval);
             if (window.state.gpsWatchId !== null && navigator.geolocation) {
@@ -1755,10 +1944,13 @@
             document.getElementById('speed-warning-banner')?.classList.add('hidden');
             document.getElementById('zone-settings-panel')?.classList.add('hidden');
             leaveToHome();
+            showToast('Tu as quitté la partie. Reconnexion possible pendant 5 min.', 'amber');
         }
 
         function performGameRestart(broadcast = false) {
-            window.state.radarCountdownSec = 180;
+            window.state.gameStartTs = Date.now();
+            window.state.lastShrinkStepApplied = 0;
+            window.state.radarCountdownSec = window.state.radarIntervalSec;
             window.state.pingActiveSec = 0;
             window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
             window.state.shrinkActive = false;
@@ -1772,9 +1964,27 @@
             document.getElementById('ping-alert-banner')?.classList.add('hidden');
             document.getElementById('speed-warning-banner')?.classList.add('hidden');
             updateMapMarkers();
-            if (broadcast) broadcastLocalEvent({ type: 'game_restart' });
+            syncTimersFromClock();
+            if (broadcast) {
+                if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncRoomConfig('playing');
+                }
+                broadcastLocalEvent({ type: 'game_restart' });
+            }
             showToast('Partie redémarrée !', 'amber');
         }
+
+        // ==================== RESYNC ON SCREEN WAKE ====================
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && !document.getElementById('screen-game').classList.contains('hidden')) {
+                syncTimersFromClock();
+                updateMapMarkers();
+                drawActiveZone(false);
+                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncMyPlayer();
+                }
+            }
+        });
 
         // ==================== INIT ====================
         window.addEventListener('DOMContentLoaded', () => {
