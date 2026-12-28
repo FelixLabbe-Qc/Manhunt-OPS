@@ -41,6 +41,165 @@
     <!-- Lucide Icons -->
     <script src="https://unpkg.com/lucide@latest"></script>
 
+    <!-- Firebase SDK (Module) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Remplace ces valeurs par celles de ta console Firebase (Paramètres du projet > Ton app Web)
+        const defaultFirebaseConfig = {
+            apiKey: "AIzaSyCysn9bYB3xIJ-cJg-IbZyj842rQ8A6a38",
+            authDomain: "manhunt-ops.firebaseapp.com",
+            projectId: "manhunt-ops",
+            storageBucket: "manhunt-ops.firebasestorage.app",
+            messagingSenderId: "163606421294",
+            appId: "1:163606421294:web:2ae6109ff81a00753ae4bf",
+            measurementId: "G-BC31JE9PWF"
+        };
+
+        const firebaseConfig = typeof __firebase_config !== 'undefined'
+            ? JSON.parse(__firebase_config)
+            : defaultFirebaseConfig;
+
+        const isConfigured = firebaseConfig && firebaseConfig.apiKey && firebaseConfig.apiKey !== "VOTRE_API_KEY";
+
+        window.firebaseSync = {
+            enabled: false,
+            appId: typeof __app_id !== 'undefined' ? __app_id : 'manhunt-ops-app',
+            db: null,
+            auth: null,
+            user: null,
+            unsubs: [],
+
+            async init() {
+                if (!isConfigured) return false;
+                try {
+                    const app = initializeApp(firebaseConfig);
+                    this.auth = getAuth(app);
+                    this.db = getFirestore(app);
+                    const cred = await signInAnonymously(this.auth);
+                    this.user = cred.user;
+                    this.enabled = true;
+                    return true;
+                } catch (e) {
+                    console.warn('Firebase init error:', e);
+                    return false;
+                }
+            },
+
+            joinRoom(roomCode) {
+                if (!this.enabled || !this.user || !roomCode || roomCode === 'DEMO') return;
+                this.leaveRoom();
+
+                // Écouter les joueurs en temps réel
+                const playersCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_players`);
+                const unsubPlayers = onSnapshot(playersCol, (snap) => {
+                    snap.forEach((docSnap) => {
+                        const data = docSnap.data();
+                        if (!data) return;
+                        window.state.players[docSnap.id] = {
+                            ...(window.state.players[docSnap.id] || {}),
+                            ...data
+                        };
+                        if (docSnap.id === window.state.userId && data.role && data.role !== window.state.role) {
+                            window.state.role = data.role;
+                            if (typeof updateRoleUI === 'function') updateRoleUI();
+                        }
+                    });
+                    if (typeof updateMapMarkers === 'function') updateMapMarkers();
+                }, (err) => console.warn('Firestore players error:', err));
+
+                // Écouter le chat d'équipe en temps réel
+                const chatCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_chat`);
+                const unsubChat = onSnapshot(chatCol, (snap) => {
+                    const nextMsgs = { chasseur: [], fugitif: [] };
+                    snap.forEach((docSnap) => {
+                        const m = docSnap.data();
+                        if (m && m.team && nextMsgs[m.team]) nextMsgs[m.team].push(m);
+                    });
+                    nextMsgs.chasseur.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+                    nextMsgs.fugitif.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+                    window.state.messages = nextMsgs;
+                    if (typeof renderChatMessages === 'function') renderChatMessages();
+                }, (err) => console.warn('Firestore chat error:', err));
+
+                // Écouter les événements globaux (captures, alertes vitesse, restart)
+                const evDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_events`, 'latest');
+                let lastEvTs = Date.now();
+                const unsubEvents = onSnapshot(evDoc, (snap) => {
+                    if (!snap.exists()) return;
+                    const data = snap.data();
+                    if (!data || !data.ts || data.ts <= lastEvTs) return;
+                    lastEvTs = data.ts;
+                    if (data.type === 'capture_confirmed') {
+                        applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
+                    } else if (data.type === 'speed_alert') {
+                        showToast(`⚠️ ${data.pseudo} a dépassé la limite (${data.speed} km/h) !`, 'amber');
+                        if (data.runnerId && window.state.players[data.runnerId]) {
+                            window.state.players[data.runnerId].speedExposedUntil = Date.now() + 60000;
+                            updateMapMarkers();
+                        }
+                    } else if (data.type === 'game_start') {
+                        if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
+                            enterGameScreen();
+                        }
+                    } else if (data.type === 'game_restart') {
+                        performGameRestart(false);
+                    }
+                }, (err) => console.warn('Firestore events error:', err));
+
+                this.unsubs = [unsubPlayers, unsubChat, unsubEvents];
+                this.syncMyPlayer();
+            },
+
+            leaveRoom() {
+                this.unsubs.forEach(fn => { try { fn(); } catch (e) {} });
+                this.unsubs = [];
+            },
+
+            async syncMyPlayer() {
+                if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
+                try {
+                    const pRef = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_players`, window.state.userId);
+                    await setDoc(pRef, {
+                        pseudo: window.state.pseudo,
+                        role: window.state.role,
+                        lat: window.state.myCoords[0],
+                        lng: window.state.myCoords[1],
+                        pin: window.state.myCapturePin,
+                        speedExposedUntil: window.state.speedPenaltyUntil || 0,
+                        updatedAt: Date.now()
+                    }, { merge: true });
+                } catch (e) {
+                    console.warn('Firestore syncMyPlayer error:', e);
+                }
+            },
+
+            async sendChat(msg) {
+                if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
+                try {
+                    const chatCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_chat`);
+                    await addDoc(chatCol, msg);
+                } catch (e) {
+                    console.warn('Firestore sendChat error:', e);
+                }
+            },
+
+            async sendEvent(payload) {
+                if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
+                try {
+                    const evDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_events`, 'latest');
+                    await setDoc(evDoc, { ...payload, ts: Date.now() });
+                } catch (e) {
+                    console.warn('Firestore sendEvent error:', e);
+                }
+            }
+        };
+
+        window.firebaseSync.init();
+    </script>
+
     <style>
         html, body {
             margin: 0;
@@ -131,27 +290,6 @@
                     class="w-full px-4 py-3 rounded-xl bg-obsidian border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-medium text-white placeholder-slate-500 transition">
             </div>
 
-            <!-- Role Selector -->
-            <div class="mb-5">
-                <label id="t-role-label" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Choisis ton rôle</label>
-                <div class="grid grid-cols-2 gap-3">
-                    <button id="role-btn-chasseur" onclick="selectRole('chasseur')" class="p-3 rounded-2xl border-2 border-red-500 bg-red-500/15 text-left transition">
-                        <div class="flex items-center gap-2 text-red-400 font-bold text-sm">
-                            <i data-lucide="skull" class="w-4 h-4"></i>
-                            <span id="t-role-hunter">Chasseur</span>
-                        </div>
-                        <div id="t-role-hunter-desc" class="text-[11px] text-slate-400 mt-1">Traque & capture</div>
-                    </button>
-                    <button id="role-btn-fugitif" onclick="selectRole('fugitif')" class="p-3 rounded-2xl border-2 border-white/10 bg-obsidian/60 text-left hover:border-emerald-500/50 transition">
-                        <div class="flex items-center gap-2 text-emerald-400 font-bold text-sm">
-                            <i data-lucide="footprints" class="w-4 h-4"></i>
-                            <span id="t-role-runner">Fugitif</span>
-                        </div>
-                        <div id="t-role-runner-desc" class="text-[11px] text-slate-400 mt-1">Fuis & survis</div>
-                    </button>
-                </div>
-            </div>
-
             <!-- Create / Join Buttons -->
             <button onclick="createLobby()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-bold text-sm shadow-lg shadow-red-600/25 flex items-center justify-center gap-2 mb-3 transition active:scale-[0.98]">
                 <i data-lucide="plus-circle" class="w-4 h-4"></i>
@@ -192,6 +330,36 @@
             <div class="flex flex-col items-center justify-center p-3 bg-white rounded-2xl mb-4">
                 <div id="lobby-qrcode"></div>
                 <div class="text-[10px] font-mono font-bold text-slate-800 mt-1.5">Scannez pour rejoindre</div>
+            </div>
+
+            <!-- Role Selector (Inside Lobby) -->
+            <div class="mb-3">
+                <label id="t-role-label" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Choisis ton rôle</label>
+                <div class="grid grid-cols-2 gap-3">
+                    <button id="role-btn-chasseur" onclick="selectRole('chasseur')" class="p-2.5 rounded-2xl border-2 border-red-500 bg-red-500/15 text-left transition">
+                        <div class="flex items-center gap-2 text-red-400 font-bold text-xs">
+                            <i data-lucide="skull" class="w-4 h-4"></i>
+                            <span id="t-role-hunter">Chasseur</span>
+                        </div>
+                        <div id="t-role-hunter-desc" class="text-[10px] text-slate-400 mt-0.5">Traque & capture</div>
+                    </button>
+                    <button id="role-btn-fugitif" onclick="selectRole('fugitif')" class="p-2.5 rounded-2xl border-2 border-white/10 bg-obsidian/60 text-left hover:border-emerald-500/50 transition">
+                        <div class="flex items-center gap-2 text-emerald-400 font-bold text-xs">
+                            <i data-lucide="footprints" class="w-4 h-4"></i>
+                            <span id="t-role-runner">Fugitif</span>
+                        </div>
+                        <div id="t-role-runner-desc" class="text-[10px] text-slate-400 mt-0.5">Fuis & survis</div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Lobby Players List -->
+            <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
+                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
+                    <span class="flex items-center gap-1.5"><i data-lucide="users" class="w-3.5 h-3.5 text-amber-400"></i> Joueurs dans le lobby</span>
+                    <span id="lobby-player-count" class="font-mono text-amber-400">1</span>
+                </div>
+                <div id="lobby-players-list" class="space-y-1.5 max-h-28 overflow-y-auto"></div>
             </div>
 
             <!-- Zone Config in Lobby -->
@@ -282,211 +450,12 @@
             </div>
 
             <!-- Start Game Button -->
-            <button onclick="enterGameScreen()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition">
+            <button id="btn-lobby-start" onclick="startGameForAll()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition">
                 <i data-lucide="radar" class="w-4 h-4"></i>
                 <span id="t-btn-start">Lancer la partie</span>
             </button>
-        </div>
-    </div>
-
-    <!-- ==================== SCREEN 3: GAME ==================== -->
-    <div id="screen-game" class="hidden fixed inset-0 z-[500]">
-        <!-- Leaflet Map -->
-        <div id="map" class="map-dark-filter"></div>
-
-        <!-- Top HUD Bar -->
-        <div class="absolute top-2.5 left-2.5 right-14 z-[520] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-            <!-- Left: Role & Room -->
-            <div class="flex items-center gap-2 pointer-events-auto">
-                <div id="hud-role-badge" class="px-3 py-1.5 rounded-xl bg-red-600/90 border border-red-400/50 backdrop-blur-md shadow-lg text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-1.5">
-                    <i data-lucide="skull" class="w-3.5 h-3.5"></i>
-                    <span id="hud-role-text">CHASSEUR</span>
-                </div>
-                <div class="px-2.5 py-1.5 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-mono font-bold text-amber-400" id="hud-room-code">DEMO</div>
-            </div>
-
-            <!-- Right: Transport, Speed, Radar, Zone -->
-            <div class="flex items-center gap-1.5 pointer-events-auto">
-                <div class="px-2 py-1.5 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg flex items-center gap-1.5">
-                    <span id="hud-bikes-badge" class="text-slate-600 line-through" title="Vélos"><i data-lucide="bike" class="w-3.5 h-3.5"></i></span>
-                    <span id="hud-vehicles-badge" class="text-slate-600 line-through" title="Motorisés"><i data-lucide="car" class="w-3.5 h-3.5"></i></span>
-                </div>
-                <div id="hud-shrink-box" class="hidden px-2 py-1 rounded-xl bg-amber-600/25 border border-amber-400/50 backdrop-blur-md shadow-lg text-right">
-                    <div class="text-[8px] text-amber-300 uppercase font-semibold leading-none">Rétrécit</div>
-                    <div id="hud-shrink-timer" class="text-[11px] font-mono font-extrabold text-amber-300">10:00</div>
-                </div>
-                <div id="hud-speed-box" class="px-2.5 py-1 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-right">
-                    <div class="text-[8px] text-slate-400 uppercase font-semibold leading-none">Vitesse</div>
-                    <div id="hud-speed-value" class="text-xs font-mono font-bold text-slate-200">0 km/h</div>
-                </div>
-                <div class="px-2.5 py-1 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-right">
-                    <div class="text-[8px] text-slate-400 uppercase font-semibold leading-none">Radar</div>
-                    <div id="hud-radar-timer" class="text-xs font-mono font-extrabold text-amber-400">03:00</div>
-                </div>
-                <button onclick="toggleZonePanel()" class="px-2.5 py-1 rounded-xl bg-obsidian/90 hover:bg-tactical border border-white/15 backdrop-blur-md shadow-lg text-right transition">
-                    <div class="text-[8px] text-slate-400 uppercase font-semibold leading-none flex items-center justify-end gap-0.5">
-                        <span>Zone</span>
-                        <i data-lucide="chevron-down" class="w-2.5 h-2.5"></i>
-                    </div>
-                    <div id="hud-zone-status" class="text-[11px] font-mono font-bold text-slate-200 max-w-[95px] truncate">800 m</div>
-                </button>
-            </div>
-        </div>
-
-        <!-- Speed Anti-Cheat Warning Banner -->
-        <div id="speed-warning-banner" class="hidden absolute top-[62px] left-1/2 -translate-x-1/2 z-[525] px-4 py-1.5 rounded-full bg-amber-600/95 border border-amber-300 text-white text-[11px] font-mono font-extrabold flex items-center gap-2 shadow-2xl animate-pulse whitespace-nowrap">
-            <i data-lucide="gauge" class="w-3.5 h-3.5"></i>
-            <span id="speed-warning-text">VITESSE SUSPECTE !</span>
-        </div>
-
-        <!-- Out of Zone Warning Banner -->
-        <div id="out-of-zone-banner" class="hidden absolute top-[96px] left-1/2 -translate-x-1/2 z-[525] px-4 py-1.5 rounded-full bg-red-600/95 border border-red-300 text-white text-[11px] font-mono font-extrabold flex items-center gap-2 shadow-2xl animate-pulse whitespace-nowrap">
-            <i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i>
-            <span>HORS DE LA ZONE DE JEU !</span>
-        </div>
-
-        <!-- Ping Active Banner -->
-        <div id="ping-alert-banner" class="hidden absolute top-[130px] left-1/2 -translate-x-1/2 z-[525] px-4 py-1.5 rounded-full bg-emerald-600/95 border border-emerald-300 text-white text-[11px] font-mono font-extrabold flex items-center gap-2 shadow-2xl whitespace-nowrap">
-            <i data-lucide="radio" class="w-3.5 h-3.5 animate-ping"></i>
-            <span>PING RADAR ACTIF !</span>
-        </div>
-
-        <!-- Collapsible Zone & Map Settings Panel -->
-        <div id="zone-settings-panel" class="hidden absolute top-14 right-3 z-[530] w-72 max-w-[92vw] bg-tactical/95 border border-white/15 backdrop-blur-xl rounded-2xl p-3.5 shadow-2xl">
-            <div class="flex items-center justify-between mb-2.5">
-                <span class="text-xs font-extrabold uppercase tracking-wider text-amber-400">Zone & Carte</span>
-                <button onclick="toggleZonePanel()" class="p-1 text-slate-400 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
-            </div>
-
-            <!-- Map Theme Switcher -->
-            <div class="mb-3">
-                <div class="text-[10px] font-semibold uppercase text-slate-400 mb-1">Fond de carte</div>
-                <div class="grid grid-cols-3 gap-1">
-                    <button onclick="setMapLayer('dark')" id="layer-btn-dark" class="py-1.5 rounded-lg text-[10px] font-bold bg-amber-500/20 border border-amber-400 text-amber-300">Sombre</button>
-                    <button onclick="setMapLayer('light')" id="layer-btn-light" class="py-1.5 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300">Clair</button>
-                    <button onclick="setMapLayer('satellite')" id="layer-btn-satellite" class="py-1.5 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300">Satellite</button>
-                </div>
-            </div>
-
-            <!-- Zone Mode -->
-            <div class="grid grid-cols-2 gap-1.5 mb-2">
-                <button id="map-zone-circle-btn" onclick="setZoneMode('circle')" class="py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/20 border border-amber-400 text-amber-300">Cercle</button>
-                <button id="map-zone-city-btn" onclick="setZoneMode('city')" class="py-1.5 rounded-lg text-[11px] font-bold bg-panel border border-white/10 text-slate-300">Ville</button>
-            </div>
-
-            <!-- Quick My Location Actions (Map) -->
-            <div class="grid grid-cols-2 gap-1.5 mb-2.5">
-                <button onclick="setZoneAroundCurrentLocation('circle')" class="py-1.5 px-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-300 text-[10px] font-bold flex items-center justify-center gap-1 transition">
-                    <i data-lucide="locate-fixed" class="w-3 h-3"></i>
-                    <span>Cercle ici</span>
-                </button>
-                <button onclick="setZoneAroundCurrentLocation('city')" class="py-1.5 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[10px] font-bold flex items-center justify-center gap-1 transition">
-                    <i data-lucide="map" class="w-3 h-3"></i>
-                    <span>Ma ville</span>
-                </button>
-            </div>
-
-            <div id="map-circle-controls" class="mb-3">
-                <div class="flex justify-between text-[10px] text-slate-400 mb-1">
-                    <span>Rayon (clic carte = centre)</span>
-                    <span id="map-radius-label" class="font-mono text-amber-400 font-bold">800 m</span>
-                </div>
-                <input id="map-radius-slider" type="range" min="100" max="5000" step="50" value="800" oninput="updateCircleRadius(this.value)" class="w-full accent-amber-400">
-            </div>
-
-            <div id="map-city-controls" class="hidden relative mb-3">
-                <div class="flex gap-1.5">
-                    <input id="map-city-input" type="text" placeholder="Rechercher une ville..." oninput="handleCityAutocomplete(this.value, 'map')"
-                        class="flex-1 px-2.5 py-1.5 rounded-lg bg-panel border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400">
-                    <button onclick="searchCityBoundary('map')" class="px-2.5 py-1.5 rounded-lg bg-amber-500 text-obsidian font-bold text-xs">OK</button>
-                </div>
-                <div id="map-city-suggestions" class="hidden absolute left-0 right-0 top-9 z-50 bg-panel border border-white/15 rounded-xl overflow-hidden shadow-2xl max-h-36 overflow-y-auto"></div>
-            </div>
-
-            <!-- Transport toggles in game -->
-            <div class="grid grid-cols-2 gap-1.5 mb-3">
-                <button onclick="toggleTransport('bikes')" class="py-1.5 px-2 rounded-lg border border-white/10 bg-panel text-[10px] font-bold flex items-center justify-between">
-                    <span>Vélos</span><span id="map-bikes-status" class="text-red-400">NON</span>
-                </button>
-                <button onclick="toggleTransport('vehicles')" class="py-1.5 px-2 rounded-lg border border-white/10 bg-panel text-[10px] font-bold flex items-center justify-between">
-                    <span>Motorisés</span><span id="map-vehicles-status" class="text-red-400">NON</span>
-                </button>
-            </div>
-
-            <!-- Demo Tools -->
-            <div id="demo-tools-box" class="border-t border-white/10 pt-2.5 mb-2.5 flex gap-1.5">
-                <button onclick="simulateGpsStep()" class="flex-1 py-1.5 rounded-lg bg-sky-500/15 border border-sky-400/40 text-sky-300 text-[10px] font-bold">Simuler GPS</button>
-                <button onclick="triggerRadarPing()" class="flex-1 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px] font-bold">Simuler Ping</button>
-            </div>
-
-            <!-- Host Restart & Leave -->
-            <div class="border-t border-white/10 pt-2.5 flex flex-col gap-1.5">
-                <button id="btn-owner-restart" onclick="performGameRestart(true)" class="w-full py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                    <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
-                    <span>Recommencer (Owner)</span>
-                </button>
-                <button onclick="openLeaveModal()" class="w-full py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/40 text-red-300 text-[11px] font-bold flex items-center justify-center gap-1.5">
-                    <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
-                    <span>Quitter la partie</span>
-                </button>
-            </div>
-        </div>
-
-        <!-- Bottom Action Bar -->
-        <div class="absolute bottom-4 left-3 right-3 z-[520] flex items-center justify-center gap-2.5 pointer-events-none">
-            <!-- Runner PIN button / Hunter Capture button -->
-            <button id="btn-action-capture" onclick="openCaptureModal()" class="pointer-events-auto px-5 py-3 rounded-2xl bg-red-600 hover:bg-red-500 border border-red-400/60 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2 transition active:scale-95">
-                <i data-lucide="shield-alert" class="w-4 h-4"></i>
-                <span>CAPTURER</span>
-            </button>
-            <button id="btn-action-mycode" onclick="openMyCodeModal()" class="hidden pointer-events-auto px-5 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/60 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2 transition active:scale-95">
-                <i data-lucide="key-round" class="w-4 h-4"></i>
-                <span>MON CODE</span>
-            </button>
-
-            <!-- Center Map -->
-            <button onclick="centerOnMe()" class="pointer-events-auto p-3 rounded-2xl bg-obsidian/90 hover:bg-tactical border border-white/15 text-slate-200 shadow-xl backdrop-blur-md">
-                <i data-lucide="locate-fixed" class="w-5 h-5"></i>
-            </button>
-
-            <!-- Isolated Team Chat -->
-            <button onclick="toggleChatPanel()" class="pointer-events-auto px-4 py-3 rounded-2xl bg-obsidian/90 hover:bg-tactical border border-white/15 text-white font-bold text-xs shadow-xl backdrop-blur-md flex items-center gap-2">
-                <i data-lucide="message-square" class="w-4 h-4 text-amber-400"></i>
-                <span>Chat</span>
-            </button>
-        </div>
-
-        <!-- Team Chat Drawer -->
-        <div id="chat-panel" class="hidden fixed bottom-20 left-3 right-3 sm:left-auto sm:right-3 sm:w-80 z-[540] bg-tactical/95 border border-white/15 backdrop-blur-xl rounded-2xl shadow-2xl flex flex-col max-h-[60vh]">
-            <div class="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between">
-                <div class="flex items-center gap-2">
-                    <span id="chat-team-dot" class="w-2.5 h-2.5 rounded-full bg-red-500"></span>
-                    <span id="chat-team-title" class="text-xs font-extrabold uppercase tracking-wider text-white">Canal Chasseurs</span>
-                </div>
-                <button onclick="toggleChatPanel()" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
-            </div>
-            <div id="chat-messages" class="flex-1 overflow-y-auto p-3 space-y-2 min-h-[140px]"></div>
-            <div class="px-2.5 pt-1.5 flex gap-1 overflow-x-auto pb-1.5 border-t border-white/5">
-                <button onclick="sendQuickMessage('En vue !')" class="shrink-0 px-2.5 py-1 rounded-full bg-panel text-[10px] font-semibold text-slate-300 border border-white/10">En vue !</button>
-                <button onclick="sendQuickMessage('On se regroupe')" class="shrink-0 px-2.5 py-1 rounded-full bg-panel text-[10px] font-semibold text-slate-300 border border-white/10">Regroupe</button>
-                <button onclick="sendQuickMessage('Attention radar !')" class="shrink-0 px-2.5 py-1 rounded-full bg-panel text-[10px] font-semibold text-slate-300 border border-white/10">Radar !</button>
-            </div>
-            <form onsubmit="handleChatSubmit(event)" class="p-2 flex gap-1.5 border-t border-white/10">
-                <input id="chat-input" type="text" placeholder="Message à ton équipe..." class="flex-1 px-3 py-2 rounded-xl bg-obsidian border border-white/15 text-xs text-white focus:outline-none focus:border-amber-400">
-                <button type="submit" class="px-3 py-2 rounded-xl bg-amber-500 text-obsidian font-bold text-xs"><i data-lucide="send" class="w-3.5 h-3.5"></i></button>
-            </form>
-        </div>
-    </div>
-
-    <!-- ==================== MODAL: RUNNER MY CODE ==================== -->
-    <div id="modal-mycode" class="hidden fixed inset-0 z-[750] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="w-full max-w-xs bg-tactical border border-emerald-500/40 rounded-3xl p-6 text-center shadow-2xl">
-            <div class="text-xs font-bold uppercase tracking-wider text-emerald-400 mb-1">Code Anti-Triche</div>
-            <p class="text-[11px] text-slate-400 mb-4">Montre ce code au chasseur uniquement s'il t'attrape physiquement.</p>
-            <div id="my-capture-pin-display" class="text-5xl font-mono font-extrabold tracking-[0.25em] text-white bg-obsidian border border-white/15 rounded-2xl py-4 mb-4">0000</div>
-            <div class="flex gap-2">
-                <button onclick="regenerateCapturePin()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-200">Régénérer</button>
-                <button onclick="closeMyCodeModal()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-xs font-bold text-white">Fermer</button>
+            <div id="lobby-wait-host" class="hidden text-center text-xs text-amber-300 font-semibold py-2">
+                En attente que l'Owner lance la partie...
             </div>
         </div>
     </div>
@@ -684,21 +653,18 @@
             return code;
         }
 
-        function broadcastLocalEvent(payload) {
-            if (window.state.broadcastChannel) {
-                window.state.broadcastChannel.postMessage({ ...payload, roomCode: window.state.roomCode });
-            }
-        }
-
         function initBroadcastChannel() {
+            if (typeof BroadcastChannel === 'undefined') return;
             try {
                 window.state.broadcastChannel = new BroadcastChannel('manhunt_ops_channel');
                 window.state.broadcastChannel.onmessage = (ev) => {
                     const data = ev.data;
                     if (!data || data.roomCode !== window.state.roomCode) return;
                     if (data.type === 'chat') {
-                        window.state.messages[data.team].push({ pseudo: data.pseudo, text: data.text, ts: data.ts });
-                        renderChatMessages();
+                        if (data.team && window.state.messages[data.team]) {
+                            window.state.messages[data.team].push({ pseudo: data.pseudo, text: data.text, ts: data.ts || Date.now() });
+                            renderChatMessages();
+                        }
                     } else if (data.type === 'capture_confirmed') {
                         applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
                     } else if (data.type === 'speed_alert') {
@@ -707,30 +673,79 @@
                             window.state.players[data.runnerId].speedExposedUntil = Date.now() + 60000;
                             updateMapMarkers();
                         }
+                    } else if (data.type === 'game_start') {
+                        if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
+                            enterGameScreen();
+                        }
                     } else if (data.type === 'game_restart') {
                         performGameRestart(false);
                     }
                 };
-            } catch (e) {}
+            } catch (e) {
+                console.warn('BroadcastChannel unavailable:', e);
+            }
         }
 
-        // ==================== HOME / LOBBY ====================
-        function selectRole(role) {
-            window.state.role = role;
-            const hBtn = document.getElementById('role-btn-chasseur');
-            const rBtn = document.getElementById('role-btn-fugitif');
-            if (role === 'chasseur') {
-                hBtn.className = 'p-3 rounded-2xl border-2 border-red-500 bg-red-500/15 text-left transition';
-                rBtn.className = 'p-3 rounded-2xl border-2 border-white/10 bg-obsidian/60 text-left hover:border-emerald-500/50 transition';
-            } else {
-                rBtn.className = 'p-3 rounded-2xl border-2 border-emerald-500 bg-emerald-500/15 text-left transition';
-                hBtn.className = 'p-3 rounded-2xl border-2 border-white/10 bg-obsidian/60 text-left hover:border-red-500/50 transition';
+        function broadcastLocalEvent(payload) {
+            if (window.state.broadcastChannel) {
+                window.state.broadcastChannel.postMessage({ ...payload, roomCode: window.state.roomCode });
+            }
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                if (payload.type === 'chat') {
+                    window.firebaseSync.sendChat(payload);
+                } else {
+                    window.firebaseSync.sendEvent(payload);
+                }
             }
         }
 
         function readPseudoOrFallback() {
             const val = document.getElementById('input-pseudo').value.trim();
             window.state.pseudo = val || (window.state.lang === 'en' ? 'Player' : 'Joueur');
+        }
+
+        function selectRole(role) {
+            window.state.role = role;
+            const isHunter = role === 'chasseur';
+            const btnH = document.getElementById('role-btn-chasseur');
+            const btnR = document.getElementById('role-btn-fugitif');
+            if (btnH) {
+                btnH.className = isHunter
+                    ? 'p-2.5 rounded-2xl border-2 border-red-500 bg-red-500/15 text-left transition'
+                    : 'p-2.5 rounded-2xl border-2 border-white/10 bg-obsidian/60 text-left hover:border-red-500/50 transition';
+            }
+            if (btnR) {
+                btnR.className = !isHunter
+                    ? 'p-2.5 rounded-2xl border-2 border-emerald-500 bg-emerald-500/15 text-left transition'
+                    : 'p-2.5 rounded-2xl border-2 border-white/10 bg-obsidian/60 text-left hover:border-emerald-500/50 transition';
+            }
+            if (window.state.players[window.state.userId]) {
+                window.state.players[window.state.userId].role = role;
+            }
+            renderLobbyPlayers();
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncMyPlayer();
+            }
+        }
+
+        function renderLobbyPlayers() {
+            const listEl = document.getElementById('lobby-players-list');
+            const countEl = document.getElementById('lobby-player-count');
+            if (!listEl) return;
+            const entries = Object.entries(window.state.players);
+            if (countEl) countEl.textContent = entries.length;
+            listEl.innerHTML = entries.map(([id, p]) => {
+                const isHunter = p.role === 'chasseur';
+                const badge = isHunter
+                    ? '<span class="text-[10px] font-bold text-red-400 bg-red-500/15 border border-red-500/30 px-2 py-0.5 rounded-full">Chasseur</span>'
+                    : '<span class="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">Fugitif</span>';
+                return `<div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white">${p.pseudo}${id === window.state.userId ? ' (Toi)' : ''}</span>${badge}</div>`;
+            }).join('');
+        }
+
+        function startGameForAll() {
+            broadcastLocalEvent({ type: 'game_start' });
+            enterGameScreen();
         }
 
         function createLobby() {
@@ -773,6 +788,27 @@
             document.getElementById('screen-game').classList.add('hidden');
             document.getElementById('screen-lobby').classList.remove('hidden');
             document.getElementById('lobby-room-code').textContent = window.state.roomCode;
+
+            window.state.players = {
+                [window.state.userId]: {
+                    pseudo: window.state.pseudo,
+                    role: window.state.role,
+                    lat: window.state.myCoords[0],
+                    lng: window.state.myCoords[1],
+                    pin: window.state.myCapturePin
+                }
+            };
+            selectRole(window.state.role);
+            renderLobbyPlayers();
+
+            const startBtn = document.getElementById('btn-lobby-start');
+            const waitMsg = document.getElementById('lobby-wait-host');
+            if (startBtn) startBtn.classList.toggle('hidden', !window.state.isHost);
+            if (waitMsg) waitMsg.classList.toggle('hidden', window.state.isHost);
+
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.joinRoom(window.state.roomCode);
+            }
 
             const qrEl = document.getElementById('lobby-qrcode');
             qrEl.innerHTML = '';
@@ -1035,6 +1071,10 @@
             document.getElementById('btn-owner-restart').classList.toggle('hidden', !window.state.isHost);
             document.getElementById('demo-tools-box').classList.toggle('hidden', !window.state.isDemoMode);
 
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.joinRoom(window.state.roomCode);
+            }
+
             startRadarTimerLoop();
             if (window.state.isDemoMode) {
                 startDemoBotMovement();
@@ -1053,12 +1093,7 @@
             }
             window.state.map = L.map('map', { zoomControl: false }).setView(window.state.zoneCenter, 14);
             setMapLayer('dark');
-            window.state.map.on('click', (e) => {
-                if (window.state.zoneMode === 'circle') {
-                    window.state.zoneCenter = [e.latlng.lat, e.latlng.lng];
-                    drawActiveZone(false);
-                }
-            });
+            // Clic sur la carte désactivé en jeu pour éviter de déplacer le cercle par accident
             drawActiveZone(true);
             updateMapMarkers();
         }
@@ -1135,6 +1170,7 @@
         }
 
         function updateMapMarkers() {
+            if (typeof renderLobbyPlayers === 'function') renderLobbyPlayers();
             if (!window.state.map) return;
             const pingActive = window.state.pingActiveSec > 0;
             const now = Date.now();
@@ -1268,6 +1304,9 @@
                         window.state.players[window.state.userId].lat = latitude;
                         window.state.players[window.state.userId].lng = longitude;
                     }
+                    if (window.firebaseSync && window.firebaseSync.enabled) {
+                        window.firebaseSync.syncMyPlayer();
+                    }
                     updateMapMarkers();
                     checkPlayerZoneStatus();
                 },
@@ -1356,6 +1395,9 @@
             window.state.myCapturePin = String(Math.floor(1000 + Math.random() * 9000));
             document.getElementById('my-capture-pin-display').textContent = window.state.myCapturePin;
             if (window.state.players[window.state.userId]) window.state.players[window.state.userId].pin = window.state.myCapturePin;
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncMyPlayer();
+            }
             showToast('Nouveau code généré !', 'green');
         }
 
@@ -1449,6 +1491,7 @@
         function closeLeaveModal() { document.getElementById('modal-leave').classList.add('hidden'); }
         function confirmLeaveGame() {
             closeLeaveModal();
+            if (window.firebaseSync) window.firebaseSync.leaveRoom();
             clearInterval(window.state.radarInterval);
             clearInterval(window.state.demoBotInterval);
             if (window.state.gpsWatchId !== null && navigator.geolocation) {
@@ -1470,7 +1513,7 @@
             window.state.speedPenaltyUntil = 0;
             window.state.overspeedStartTs = null;
             window.state.myCapturePin = String(Math.floor(1000 + Math.random() * 9000));
-                        Object.values(window.state.players).forEach(p => {
+            Object.values(window.state.players).forEach(p => {
                 p.speedExposedUntil = 0;
                 if (p.isBot) p.role = 'fugitif';
             });
