@@ -140,14 +140,20 @@
                         if (typeof cfg.shrinkDelaySec === 'number') window.state.shrinkDelaySec = cfg.shrinkDelaySec;
                         if (typeof cfg.shrinkPercent === 'number') window.state.shrinkPercent = cfg.shrinkPercent;
                         if (typeof cfg.radarIntervalSec === 'number') window.state.radarIntervalSec = cfg.radarIntervalSec;
+                        if (typeof cfg.huntersPingOnly === 'boolean') window.state.huntersPingOnly = cfg.huntersPingOnly;
                         if (typeof cfg.gameStartTs === 'number' && cfg.gameStartTs > 0) window.state.gameStartTs = cfg.gameStartTs;
                         if (typeof updateTransportUI === 'function') updateTransportUI();
                         if (typeof updateShrinkUI === 'function') updateShrinkUI();
+                        if (typeof updateHuntersVisibilityUI === 'function') updateHuntersVisibilityUI();
                         if (typeof drawActiveZone === 'function') drawActiveZone(false);
+                        if (typeof updateMapMarkers === 'function') updateMapMarkers();
                         if (typeof syncTimersFromClock === 'function') syncTimersFromClock();
                     }
                     if (cfg.status === 'playing' && !document.getElementById('screen-lobby').classList.contains('hidden')) {
                         enterGameScreen();
+                    } else if (cfg.status === 'lobby' && !window.state.isHost && !document.getElementById('screen-game').classList.contains('hidden')) {
+                        returnToLobby(false);
+                        showToast("L'Owner a ramené tout le monde au lobby !", 'amber');
                     }
                 }, (err) => console.warn('Firestore meta error:', err));
 
@@ -192,6 +198,10 @@
                             delete window.state.players[data.userId];
                             updateMapMarkers();
                         }
+                    } else if (data.type === 'player_returned_lobby') {
+                        if (data.userId !== window.state.userId) {
+                            showToast(`↩️ ${data.pseudo || 'Un joueur'} est retourné au lobby.`, 'slate');
+                        }
                     } else if (data.type === 'game_restart') {
                         performGameRestart(false);
                     }
@@ -223,6 +233,7 @@
                         shrinkDelaySec: window.state.shrinkDelaySec,
                         shrinkPercent: window.state.shrinkPercent,
                         radarIntervalSec: window.state.radarIntervalSec,
+                        huntersPingOnly: window.state.huntersPingOnly,
                         gameStartTs: window.state.gameStartTs || 0,
                         updatedAt: Date.now()
                     };
@@ -526,18 +537,18 @@
                         <div class="flex items-center justify-between text-[11px] text-slate-400">
                             <span>Réduction à chaque étape</span>
                             <select id="lobby-shrink-percent" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
-                                <option value="10">-10% / 2 min</option>
+                                <option value="5">-5% / 2 min</option>
+                                <option value="8">-8% / 2 min</option>
+                                <option value="10" selected>-10% / 2 min</option>
+                                <option value="12">-12% / 2 min</option>
                                 <option value="15">-15% / 2 min</option>
-                                <option value="20" selected>-20% / 2 min</option>
-                                <option value="25">-25% / 2 min</option>
-                                <option value="30">-30% / 2 min</option>
                             </select>
                         </div>
                     </div>
                 </div>
 
                 <!-- Radar Ping Frequency -->
-                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4">
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4 space-y-2.5">
                     <div class="flex items-center justify-between text-[11px] text-slate-300">
                         <span class="flex items-center gap-1.5 font-bold uppercase tracking-wider">
                             <i data-lucide="radar" class="w-3.5 h-3.5 text-emerald-400"></i>
@@ -550,6 +561,15 @@
                             <option value="300">5 min</option>
                             <option value="600">10 min</option>
                         </select>
+                    </div>
+                    <div class="flex items-center justify-between pt-2 border-t border-white/10">
+                        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                            <i data-lucide="eye-off" class="w-3.5 h-3.5 text-red-400"></i>
+                            <span>Chasseurs au ping seulement</span>
+                        </div>
+                        <button onclick="toggleHuntersPingOnly()" class="px-3 py-1 rounded-xl border border-white/10 bg-panel text-[11px] font-bold text-red-400 transition">
+                            <span id="lobby-hunters-ping-status">NON</span>
+                        </button>
                     </div>
                 </div>
             </div>
@@ -786,6 +806,7 @@
             zoneMode: 'circle',
             zoneCenter: [45.534, -73.208],
             zoneRadius: 800,
+            initialZoneRadius: 800,
             zonePolygon: null,
             zoneCityName: '',
             myCoords: [45.534, -73.208],
@@ -793,13 +814,14 @@
             shrinkEnabled: false,
             shrinkDelaySec: 600,
             shrinkIntervalSec: 120,
-            shrinkPercent: 20,
+            shrinkPercent: 10,
             shrinkCountdownSec: 600,
             shrinkActive: false,
             shrinkMinRadius: 150,
             gameStartTs: 0,
             radarIntervalSec: 180,
             radarPingDurationSec: 15,
+            huntersPingOnly: false,
             lastShrinkStepApplied: 0,
             radarCountdownSec: 180,
             pingActiveSec: 0,
@@ -812,6 +834,8 @@
             map: null,
             tileLayer: null,
             zoneCircle: null,
+            initialZoneCircle: null,
+            nextZoneCircle: null,
             zonePolygonLayer: null,
             markers: {},
             gpsWatchId: null,
@@ -958,6 +982,10 @@
                             delete window.state.players[data.userId];
                             updateMapMarkers();
                         }
+                    } else if (data.type === 'player_returned_lobby') {
+                        if (data.userId !== window.state.userId) {
+                            showToast(`↩️ ${data.pseudo || 'Un joueur'} est retourné au lobby.`, 'slate');
+                        }
                     } else if (data.type === 'game_restart') {
                         performGameRestart(false);
                     }
@@ -1027,6 +1055,7 @@
         function startGameForAll() {
             window.state.gameStartTs = Date.now();
             window.state.lastShrinkStepApplied = 0;
+            window.state.initialZoneRadius = window.state.zoneRadius || 800;
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig('playing');
             }
@@ -1107,6 +1136,7 @@
             } catch (e) {}
             updateTransportUI();
             updateShrinkUI();
+            updateHuntersVisibilityUI();
             if (window.lucide) lucide.createIcons();
         }
 
@@ -1161,7 +1191,7 @@
                 window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
             }
             if (pctEl) {
-                window.state.shrinkPercent = parseInt(pctEl.value, 10) || 20;
+                window.state.shrinkPercent = parseInt(pctEl.value, 10) || 10;
             }
             updateShrinkUI();
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
@@ -1178,6 +1208,22 @@
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig();
             }
+        }
+
+        function toggleHuntersPingOnly() {
+            window.state.huntersPingOnly = !window.state.huntersPingOnly;
+            updateHuntersVisibilityUI();
+            updateMapMarkers();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+        }
+
+        function updateHuntersVisibilityUI() {
+            const el = document.getElementById('lobby-hunters-ping-status');
+            if (!el) return;
+            el.textContent = window.state.huntersPingOnly ? 'OUI' : 'NON';
+            el.className = window.state.huntersPingOnly ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold';
         }
 
         function updateShrinkUI() {
@@ -1199,9 +1245,15 @@
                 if (!window.state.zoneRadius || window.state.zoneRadius < 1000) {
                     window.state.zoneRadius = 2000;
                 }
+                window.state.initialZoneRadius = window.state.zoneRadius;
             }
-            const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 20) / 100);
-            const nextRadius = Math.max(window.state.shrinkMinRadius, Math.round(window.state.zoneRadius * factor));
+            if (!window.state.initialZoneRadius) {
+                window.state.initialZoneRadius = window.state.zoneRadius || 800;
+            }
+            const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 10) / 100);
+            // Plafond absolu : la zone ne rétrécit jamais de plus de 90% (garde au moins 10% du rayon initial)
+            const maxShrinkFloor = Math.max(window.state.shrinkMinRadius, Math.round(window.state.initialZoneRadius * 0.1));
+            const nextRadius = Math.max(maxShrinkFloor, Math.round(window.state.zoneRadius * factor));
             if (nextRadius < window.state.zoneRadius) {
                 window.state.zoneRadius = nextRadius;
                 const lobbySlider = document.getElementById('lobby-radius-slider');
@@ -1238,6 +1290,7 @@
 
         function updateCircleRadius(val) {
             window.state.zoneRadius = parseInt(val, 10);
+            window.state.initialZoneRadius = window.state.zoneRadius;
             const lLbl = document.getElementById('lobby-radius-label');
             const mLbl = document.getElementById('map-radius-label');
             const lSld = document.getElementById('lobby-radius-slider');
@@ -1451,6 +1504,8 @@
         function drawActiveZone(fit = false) {
             if (!window.state.map) return;
             if (window.state.zoneCircle) window.state.map.removeLayer(window.state.zoneCircle);
+            if (window.state.initialZoneCircle) window.state.map.removeLayer(window.state.initialZoneCircle);
+            if (window.state.nextZoneCircle) window.state.map.removeLayer(window.state.nextZoneCircle);
             if (window.state.zonePolygonLayer) window.state.map.removeLayer(window.state.zonePolygonLayer);
 
             const statusEl = document.getElementById('hud-zone-status');
@@ -1461,15 +1516,49 @@
                 if (statusEl) statusEl.textContent = window.state.zoneCityName || 'Ville';
                 if (fit) window.state.map.fitBounds(window.state.zonePolygonLayer.getBounds(), { padding: [24, 24] });
             } else {
+                // Zone initiale (toujours visible en gris pour montrer la partie morte)
+                const baseRadius = window.state.initialZoneRadius || window.state.zoneRadius;
+                if (baseRadius > window.state.zoneRadius) {
+                    window.state.initialZoneCircle = L.circle(window.state.zoneCenter, {
+                        radius: baseRadius,
+                        color: '#64748b',
+                        weight: 1.5,
+                        dashArray: '6, 6',
+                        fillColor: '#475569',
+                        fillOpacity: 0.25,
+                        interactive: false
+                    }).addTo(window.state.map);
+                }
+
+                // Zone active actuelle
                 window.state.zoneCircle = L.circle(window.state.zoneCenter, {
                     radius: window.state.zoneRadius,
                     color: '#f59e0b',
                     weight: 2.5,
                     fillColor: '#f59e0b',
-                    fillOpacity: 0.08
+                    fillOpacity: 0.08,
+                    interactive: false
                 }).addTo(window.state.map);
+
+                // Aperçu du prochain cercle si le rétrécissement est activé
+                if (window.state.shrinkEnabled) {
+                    const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 10) / 100);
+                    const maxShrinkFloor = Math.max(window.state.shrinkMinRadius, Math.round(baseRadius * 0.1));
+                    const nextRadius = Math.max(maxShrinkFloor, Math.round(window.state.zoneRadius * factor));
+                    if (nextRadius < window.state.zoneRadius) {
+                        window.state.nextZoneCircle = L.circle(window.state.zoneCenter, {
+                            radius: nextRadius,
+                            color: '#38bdf8',
+                            weight: 2,
+                            dashArray: '6, 8',
+                            fill: false,
+                            interactive: false
+                        }).addTo(window.state.map);
+                    }
+                }
+
                 if (statusEl) statusEl.textContent = `${window.state.zoneRadius} m`;
-                if (fit) window.state.map.fitBounds(window.state.zoneCircle.getBounds(), { padding: [24, 24] });
+                if (fit) window.state.map.fitBounds((window.state.initialZoneCircle || window.state.zoneCircle).getBounds(), { padding: [24, 24] });
             }
         }
 
@@ -1510,7 +1599,9 @@
                 const isMe = id === window.state.userId;
                 const sameTeam = p.role === window.state.role;
                 const speedExposed = (p.speedExposedUntil && p.speedExposedUntil > now) || (isMe && window.state.speedPenaltyUntil > now);
-                const shouldShow = isMe || sameTeam || (window.state.role === 'chasseur' && p.role === 'fugitif' && (pingActive || speedExposed));
+                const hunterVisibleToRunner = window.state.role === 'fugitif' && p.role === 'chasseur' && (!window.state.huntersPingOnly || pingActive || speedExposed);
+                const runnerVisibleToHunter = window.state.role === 'chasseur' && p.role === 'fugitif' && (pingActive || speedExposed);
+                const shouldShow = isMe || sameTeam || hunterVisibleToRunner || runnerVisibleToHunter;
 
                 if (!shouldShow) {
                     if (window.state.markers[id]) { window.state.map.removeLayer(window.state.markers[id]); delete window.state.markers[id]; }
@@ -1518,7 +1609,7 @@
                 }
 
                 const color = p.role === 'chasseur' ? '#ef4444' : '#22c55e';
-                const ringHtml = (p.role === 'fugitif' && (pingActive || speedExposed)) ? '<div class="radar-ping-ring"></div>' : '';
+                const ringHtml = (p.role === 'fugitif' && (pingActive || speedExposed)) || (p.role === 'chasseur' && window.state.huntersPingOnly && (pingActive || speedExposed)) ? '<div class="radar-ping-ring"></div>' : '';
                 const icon = L.divIcon({
                     className: 'custom-player-marker',
                     html: `<div style="position:relative;width:14px;height:14px;">${ringHtml}<div style="width:14px;height:14px;border-radius:9999px;background:${color};border:2.5px solid #fff;box-shadow:0 0 10px ${color};"></div><div style="position:absolute;top:16px;left:50%;transform:translateX(-50%);background:rgba(11,15,23,0.9);color:#fff;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;white-space:nowrap;border:1px solid rgba(255,255,255,0.2);">${p.pseudo}</div></div>`,
@@ -1901,10 +1992,9 @@
             clearInterval(window.state.reconnectTimer);
             document.getElementById('btn-reconnect-game')?.classList.add('hidden');
             enterGameScreen();
-            showToast('Reconnecté à la partie !', 'green');
         }
 
-        function returnToLobby() {
+        function returnToLobby(broadcast = true) {
             clearInterval(window.state.radarInterval);
             clearInterval(window.state.demoBotInterval);
             if (window.state.gpsWatchId !== null && navigator.geolocation) {
@@ -1916,8 +2006,11 @@
             document.getElementById('speed-warning-banner')?.classList.add('hidden');
             document.getElementById('zone-settings-panel')?.classList.add('hidden');
             document.getElementById('chat-panel')?.classList.add('hidden');
-            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncRoomConfig('lobby');
+            if (broadcast) {
+                broadcastLocalEvent({ type: 'player_returned_lobby', userId: window.state.userId, pseudo: window.state.pseudo });
+                if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncRoomConfig('lobby');
+                }
             }
             showLobbyScreen();
             showToast('De retour dans le lobby !', 'slate');
