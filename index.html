@@ -717,6 +717,11 @@
                         <i data-lucide="crown" class="w-3.5 h-3.5"></i>
                         <span id="hud-vip-status">VIP Secret</span>
                     </div>
+                    <div id="hud-counts-box" class="px-2.5 py-1 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-mono font-bold flex items-center gap-2">
+                        <span class="text-red-400" title="Chasseurs">💀 <span id="hud-hunters-count">1</span></span>
+                        <span class="text-slate-600">|</span>
+                        <span class="text-emerald-400" title="Fugitifs">🏃 <span id="hud-runners-count">0</span></span>
+                    </div>
                 </div>
             </div>
 
@@ -1946,8 +1951,18 @@
 
         function updateMapMarkers() {
             if (typeof renderLobbyPlayers === 'function') renderLobbyPlayers();
-            if (!window.state.map) return;
             const pingActive = window.state.pingActiveSec > 0;
+            const huntersCountEl = document.getElementById('hud-hunters-count');
+            const runnersCountEl = document.getElementById('hud-runners-count');
+            if (huntersCountEl || runnersCountEl) {
+                const allPlayers = Object.values(window.state.players || {});
+                const totalHunters = allPlayers.filter(p => p.role === 'chasseur').length;
+                const totalRunners = allPlayers.filter(p => p.role === 'fugitif').length;
+                const hideHuntersCount = window.state.huntersPingOnly && window.state.role === 'fugitif' && !pingActive;
+                if (huntersCountEl) huntersCountEl.textContent = hideHuntersCount ? '?' : totalHunters;
+                if (runnersCountEl) runnersCountEl.textContent = totalRunners;
+            }
+            if (!window.state.map) return;
             const now = Date.now();
             const existing = new Set(Object.keys(window.state.markers));
 
