@@ -110,9 +110,13 @@
                             ...(window.state.players[docSnap.id] || {}),
                             ...data
                         };
-                        if (docSnap.id === window.state.userId && data.role && data.role !== window.state.role) {
-                            window.state.role = data.role;
-                            if (typeof updateRoleUI === 'function') updateRoleUI();
+                        if (docSnap.id === window.state.userId) {
+                            if (data.role && data.role !== window.state.role) {
+                                window.state.role = data.role;
+                                if (typeof updateRoleUI === 'function') updateRoleUI();
+                            }
+                            if (typeof data.downedUntil === 'number') window.state.downedUntil = data.downedUntil;
+                            if (typeof data.respawnUntil === 'number') window.state.respawnUntil = data.respawnUntil;
                         }
                     });
                     Object.keys(window.state.players).forEach((id) => {
@@ -123,13 +127,18 @@
                     if (typeof updateMapMarkers === 'function') updateMapMarkers();
                 }, (err) => console.warn('Firestore players error:', err));
 
-                // Écouter la configuration de la room (zone, transports, rétrécissement, statut, horloge)
+                // Écouter la configuration de la room
                 const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_meta`, 'config');
                 const unsubMeta = onSnapshot(roomDoc, (snap) => {
                     if (!snap.exists()) return;
                     const cfg = snap.data();
                     if (!cfg) return;
+                    if (typeof cfg.vipId === 'string') window.state.vipId = cfg.vipId;
+                    if (typeof cfg.vipRevealed === 'boolean') window.state.vipRevealed = cfg.vipRevealed;
                     if (!window.state.isHost) {
+                        if (cfg.gameMode) window.state.gameMode = cfg.gameMode;
+                        if (cfg.vipAssignMode) window.state.vipAssignMode = cfg.vipAssignMode;
+                        if (typeof cfg.vipRevealDelaySec === 'number') window.state.vipRevealDelaySec = cfg.vipRevealDelaySec;
                         if (cfg.zoneMode) window.state.zoneMode = cfg.zoneMode;
                         if (Array.isArray(cfg.zoneCenter) && cfg.zoneCenter.length === 2) window.state.zoneCenter = cfg.zoneCenter;
                         if (typeof cfg.zoneRadius === 'number') window.state.zoneRadius = cfg.zoneRadius;
@@ -149,6 +158,7 @@
                         if (typeof updateTransportUI === 'function') updateTransportUI();
                         if (typeof updateShrinkUI === 'function') updateShrinkUI();
                         if (typeof updateHuntersVisibilityUI === 'function') updateHuntersVisibilityUI();
+                        if (typeof updateGameModeUI === 'function') updateGameModeUI();
                         if (typeof drawActiveZone === 'function') drawActiveZone(false);
                         if (typeof updateMapMarkers === 'function') updateMapMarkers();
                         if (typeof syncTimersFromClock === 'function') syncTimersFromClock();
@@ -161,7 +171,7 @@
                     }
                 }, (err) => console.warn('Firestore meta error:', err));
 
-                // Écouter le chat d'équipe en temps réel
+                // Écouter le chat en temps réel
                 const chatCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_chat`);
                 const unsubChat = onSnapshot(chatCol, (snap) => {
                     const nextMsgs = { chasseur: [], fugitif: [], global: [] };
@@ -197,6 +207,23 @@
                     lastEvTs = data.ts;
                     if (data.type === 'capture_confirmed') {
                         applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
+                    } else if (data.type === 'player_downed') {
+                        applyPlayerDownedEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo, data.downedUntil);
+                    } else if (data.type === 'player_revived') {
+                        applyPlayerRevivedEvent(data.runnerId, data.runnerPseudo, data.reviverPseudo, data.respawnUntil);
+                    } else if (data.type === 'downed_help_request') {
+                        playBeep(740, 0.2);
+                        showToast(`🆘 ${data.pseudo} est à terre et demande de l'aide !`, 'amber');
+                    } else if (data.type === 'vip_selected') {
+                        window.state.vipId = data.vipId;
+                        renderLobbyPlayers();
+                        updateMapMarkers();
+                    } else if (data.type === 'vip_revealed') {
+                        window.state.vipId = data.vipId;
+                        window.state.vipRevealed = true;
+                        playBeep(780, 0.25);
+                        showToast(`👑 LE VIP EST RÉVÉLÉ : ${data.vipPseudo} !`, 'amber');
+                        updateMapMarkers();
                     } else if (data.type === 'speed_alert') {
                         showToast(`⚠️ ${data.pseudo} a dépassé la limite (${data.speed} km/h) !`, 'amber');
                         if (data.runnerId && window.state.players[data.runnerId]) {
@@ -205,6 +232,7 @@
                         }
                     } else if (data.type === 'game_start') {
                         if (data.gameStartTs) window.state.gameStartTs = data.gameStartTs;
+                        if (data.vipId) window.state.vipId = data.vipId;
                         window.state.lastShrinkStepApplied = 0;
                         if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
                             enterGameScreen();
@@ -218,6 +246,9 @@
                         if (data.userId !== window.state.userId) {
                             showToast(`↩️ ${data.pseudo || 'Un joueur'} est retourné au lobby.`, 'slate');
                         }
+                    } else if (data.type === 'game_over') {
+                        closeAllCaughtModal();
+                        showGameOverModal(data.winner, data.reason);
                     } else if (data.type === 'game_restart') {
                         performGameRestart(false);
                     }
@@ -238,6 +269,11 @@
                 try {
                     const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_meta`, 'config');
                     const payload = {
+                        gameMode: window.state.gameMode,
+                        vipAssignMode: window.state.vipAssignMode,
+                        vipRevealDelaySec: window.state.vipRevealDelaySec,
+                        vipId: window.state.vipId || '',
+                        vipRevealed: !!window.state.vipRevealed,
                         zoneMode: window.state.zoneMode,
                         zoneCenter: window.state.zoneCenter,
                         zoneRadius: window.state.zoneRadius,
@@ -271,6 +307,8 @@
                         lat: window.state.myCoords[0],
                         lng: window.state.myCoords[1],
                         pin: window.state.myCapturePin,
+                        downedUntil: window.state.downedUntil || 0,
+                        respawnUntil: window.state.respawnUntil || 0,
                         speedExposedUntil: window.state.speedPenaltyUntil || 0,
                         status: 'online',
                         updatedAt: Date.now()
@@ -470,11 +508,43 @@
                     <span class="flex items-center gap-1.5"><i data-lucide="users" class="w-3.5 h-3.5 text-amber-400"></i> <span id="t-lobby-players">Joueurs dans le lobby</span></span>
                     <span id="lobby-player-count" class="font-mono text-amber-400">1</span>
                 </div>
-                <div id="lobby-players-list" class="space-y-1.5 max-h-28 overflow-y-auto"></div>
+                <div id="lobby-players-list" class="space-y-1.5 max-h-32 overflow-y-auto"></div>
             </div>
 
             <!-- Host-only Settings -->
             <div id="lobby-host-settings">
+                <!-- Game Mode Config -->
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3 space-y-2.5">
+                    <div class="flex items-center justify-between text-[11px] text-slate-300">
+                        <span class="flex items-center gap-1.5 font-bold uppercase tracking-wider">
+                            <i data-lucide="crown" class="w-3.5 h-3.5 text-amber-400"></i>
+                            <span id="t-game-mode">Mode de jeu</span>
+                        </span>
+                        <select id="lobby-game-mode" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-bold text-amber-300 focus:outline-none">
+                            <option value="classic" selected>Manhunt Classique</option>
+                            <option value="vip">Protection VIP</option>
+                        </select>
+                    </div>
+                    <div id="lobby-vip-options" class="hidden pt-2 border-t border-white/10 space-y-2">
+                        <div class="flex items-center justify-between text-[11px] text-slate-400">
+                            <span>Désignation du VIP</span>
+                            <select id="lobby-vip-assign" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-bold text-amber-300 focus:outline-none">
+                                <option value="random" selected>Au hasard</option>
+                                <option value="manual">Choix des Runners</option>
+                            </select>
+                        </div>
+                        <div class="flex items-center justify-between text-[11px] text-slate-400">
+                            <span>Révélation du nom</span>
+                            <select id="lobby-vip-reveal-delay" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
+                                <option value="180">3 min</option>
+                                <option value="300" selected>5 min</option>
+                                <option value="600">10 min</option>
+                                <option value="900">15 min</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Zone Config -->
                 <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
                     <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
@@ -531,7 +601,7 @@
                 </div>
 
                 <!-- Shrinking Zone -->
-                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4">
+                <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3">
                     <div class="flex items-center justify-between">
                         <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300">
                             <i data-lucide="shrink" class="w-3.5 h-3.5 text-amber-400"></i>
@@ -565,7 +635,7 @@
                     </div>
                 </div>
 
-                <!-- Radar Ping Frequency -->
+                <!-- Duration, Ping Frequency & Hunters Visibility -->
                 <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4 space-y-2.5">
                     <div class="flex items-center justify-between text-[11px] text-slate-300">
                         <span class="flex items-center gap-1.5 font-bold uppercase tracking-wider">
@@ -643,6 +713,10 @@
                         <i data-lucide="shrink" class="w-3.5 h-3.5"></i>
                         <span id="hud-shrink-timer">10:00</span>
                     </div>
+                    <div id="hud-vip-box" class="hidden px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400/60 backdrop-blur-md shadow-lg text-[11px] font-mono font-bold text-amber-300 flex items-center gap-1">
+                        <i data-lucide="crown" class="w-3.5 h-3.5"></i>
+                        <span id="hud-vip-status">VIP Secret</span>
+                    </div>
                 </div>
             </div>
 
@@ -658,14 +732,25 @@
             </div>
         </div>
 
+        <!-- VIP / Downed / Respawn Banners -->
+        <div id="downed-banner" class="hidden fixed top-24 left-1/2 -translate-x-1/2 z-[565] px-4 py-2 rounded-2xl bg-red-700/95 border border-red-300 text-white text-xs font-extrabold shadow-2xl text-center flex flex-col items-center gap-1.5">
+            <div>🩸 TU ES À TERRE ! Ne bouge pas — Conversion en Chasseur dans <span id="downed-timer-text" class="font-mono text-amber-300">02:00</span></div>
+            <button id="btn-downed-help" onclick="requestDownedHelp()" class="px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-obsidian font-extrabold text-[11px] uppercase tracking-wider shadow transition active:scale-95">
+                🆘 Demander de l'aide (Tout le monde entend)
+            </button>
+        </div>
+        <div id="respawn-banner" class="hidden fixed top-24 left-1/2 -translate-x-1/2 z-[565] px-4 py-2 rounded-2xl bg-sky-700/95 border border-sky-300 text-white text-xs font-extrabold shadow-2xl text-center">
+            ✨ RÉANIMÉ ! Retour en jeu actif dans <span id="respawn-timer-text" class="font-mono text-amber-300">30s</span>
+        </div>
+
         <!-- Alert Banners -->
-        <div id="ping-alert-banner" class="hidden fixed top-24 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-emerald-600/95 border border-emerald-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
+        <div id="ping-alert-banner" class="hidden fixed top-36 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-emerald-600/95 border border-emerald-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
             📡 PING RADAR ACTIF !
         </div>
-        <div id="out-of-zone-banner" class="hidden fixed top-32 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-red-600/95 border border-red-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
+        <div id="out-of-zone-banner" class="hidden fixed top-44 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-red-600/95 border border-red-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
             ⚠️ HORS ZONE ! Reviens vite !
         </div>
-        <div id="speed-warning-banner" class="hidden fixed top-40 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-amber-600/95 border border-amber-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
+        <div id="speed-warning-banner" class="hidden fixed top-52 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-amber-600/95 border border-amber-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
             <span id="speed-warning-text">VITESSE SUSPECTE !</span>
         </div>
 
@@ -683,7 +768,11 @@
                 </button>
             </div>
 
-            <div class="pointer-events-auto">
+            <div class="flex items-center gap-2 pointer-events-auto">
+                <button id="btn-action-revive" onclick="reviveNearbyTeammate()" class="hidden px-4 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-obsidian font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-1.5 animate-bounce">
+                    <i data-lucide="heart-pulse" class="w-4 h-4"></i>
+                    <span>Réanimer</span>
+                </button>
                 <button id="btn-action-capture" onclick="openCaptureModal()" class="px-5 py-3 rounded-2xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2">
                     <i data-lucide="lock-keyhole" class="w-4 h-4"></i>
                     <span id="t-btn-capture">Capturer</span>
@@ -834,7 +923,6 @@
             <p id="all-caught-subtitle" class="text-[11px] text-slate-400 mb-2">Confirmation par un chasseur de départ dans :</p>
             <div id="all-caught-countdown" class="text-4xl font-mono font-extrabold text-amber-400 mb-3">20s</div>
 
-            <!-- Starting Hunters Controls -->
             <div id="all-caught-host-controls" class="hidden space-y-3">
                 <div class="text-left bg-obsidian/80 border border-white/10 rounded-2xl p-2.5 max-h-40 overflow-y-auto space-y-1.5" id="all-caught-players-list"></div>
                 <div class="flex gap-2">
@@ -899,6 +987,15 @@
             gameStartTs: 0,
             gameDurationSec: 1800,
             gameEndedNotified: false,
+            gameMode: 'classic',
+            vipAssignMode: 'random',
+            vipRevealDelaySec: 300,
+            vipId: '',
+            vipRevealed: false,
+            downedUntil: 0,
+            downedAnchorCoords: null,
+            lastHelpAlertTs: 0,
+            respawnUntil: 0,
             radarIntervalSec: 180,
             radarPingDurationSec: 15,
             huntersPingOnly: false,
@@ -1115,6 +1212,23 @@
                         }
                     } else if (data.type === 'capture_confirmed') {
                         applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
+                    } else if (data.type === 'player_downed') {
+                        applyPlayerDownedEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo, data.downedUntil);
+                    } else if (data.type === 'player_revived') {
+                        applyPlayerRevivedEvent(data.runnerId, data.runnerPseudo, data.reviverPseudo, data.respawnUntil);
+                    } else if (data.type === 'downed_help_request') {
+                        playBeep(740, 0.2);
+                        showToast(`🆘 ${data.pseudo} est à terre et demande de l'aide !`, 'amber');
+                    } else if (data.type === 'vip_selected') {
+                        window.state.vipId = data.vipId;
+                        renderLobbyPlayers();
+                        updateMapMarkers();
+                    } else if (data.type === 'vip_revealed') {
+                        window.state.vipId = data.vipId;
+                        window.state.vipRevealed = true;
+                        playBeep(780, 0.25);
+                        showToast(`👑 LE VIP EST RÉVÉLÉ : ${data.vipPseudo} !`, 'amber');
+                        updateMapMarkers();
                     } else if (data.type === 'speed_alert') {
                         showToast(`⚠️ ${data.pseudo} a dépassé la limite (${data.speed} km/h) !`, 'amber');
                         if (data.runnerId && window.state.players[data.runnerId]) {
@@ -1123,6 +1237,7 @@
                         }
                     } else if (data.type === 'game_start') {
                         if (data.gameStartTs) window.state.gameStartTs = data.gameStartTs;
+                        if (data.vipId) window.state.vipId = data.vipId;
                         window.state.lastShrinkStepApplied = 0;
                         if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
                             enterGameScreen();
@@ -1153,7 +1268,7 @@
                         showToast("La partie continue ! Des fugitifs ont été remis en jeu.", 'green');
                     } else if (data.type === 'game_over') {
                         closeAllCaughtModal();
-                        showGameOverModal(data.winner);
+                        showGameOverModal(data.winner, data.reason);
                     } else if (data.type === 'game_restart') {
                         performGameRestart(false);
                     }
@@ -1205,6 +1320,17 @@
             }
         }
 
+        function designVipPlayer(id) {
+            if (window.state.gameMode !== 'vip' || window.state.vipAssignMode !== 'manual') return;
+            if (window.state.role !== 'fugitif' && !window.state.isHost) return;
+            window.state.vipId = id;
+            renderLobbyPlayers();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+            broadcastLocalEvent({ type: 'vip_selected', vipId: id });
+        }
+
         function renderLobbyPlayers() {
             const listEl = document.getElementById('lobby-players-list');
             const countEl = document.getElementById('lobby-player-count');
@@ -1213,12 +1339,18 @@
             const youLabel = window.state.lang === 'en' ? ' (You)' : ' (Toi)';
             const entries = Object.entries(window.state.players);
             if (countEl) countEl.textContent = entries.length;
+            const canSeeVipInLobby = window.state.role === 'fugitif' || window.state.isHost;
             listEl.innerHTML = entries.map(([id, p]) => {
                 const isHunter = p.role === 'chasseur';
+                const isVip = window.state.gameMode === 'vip' && window.state.vipId === id && canSeeVipInLobby;
+                const vipTag = isVip ? ` <span class="text-[10px] font-extrabold text-amber-300 bg-amber-500/20 border border-amber-400/50 px-1.5 py-0.5 rounded-full">👑 VIP</span>` : '';
+                const pickVipBtn = (!isHunter && window.state.gameMode === 'vip' && window.state.vipAssignMode === 'manual' && canSeeVipInLobby && !isVip)
+                    ? `<button onclick="designVipPlayer('${id}')" class="text-[10px] font-bold text-amber-300 hover:bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.5 rounded-lg mr-1">VIP</button>`
+                    : '';
                 const badge = isHunter
                     ? `<span class="text-[10px] font-bold text-red-400 bg-red-500/15 border border-red-500/30 px-2 py-0.5 rounded-full">${t.hunter}</span>`
                     : `<span class="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">${t.runner}</span>`;
-                return `<div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white">${p.pseudo}${id === window.state.userId ? youLabel : ''}</span>${badge}</div>`;
+                return `<div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white truncate">${p.pseudo}${id === window.state.userId ? youLabel : ''}${vipTag}</span><div class="flex items-center shrink-0">${pickVipBtn}${badge}</div></div>`;
             }).join('');
         }
 
@@ -1228,10 +1360,23 @@
             window.state.gameEndedNotified = false;
             window.state.initialRole = window.state.role;
             window.state.initialZoneRadius = window.state.zoneRadius || 800;
+            window.state.vipRevealed = false;
+            window.state.downedUntil = 0;
+            window.state.respawnUntil = 0;
+
+            if (window.state.gameMode === 'vip') {
+                const runners = Object.entries(window.state.players).filter(([_, p]) => p.role === 'fugitif').map(([id]) => id);
+                if (runners.length > 0 && (!window.state.vipId || !runners.includes(window.state.vipId))) {
+                    window.state.vipId = runners[Math.floor(Math.random() * runners.length)];
+                }
+            } else {
+                window.state.vipId = '';
+            }
+
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig('playing');
             }
-            broadcastLocalEvent({ type: 'game_start', gameStartTs: window.state.gameStartTs });
+            broadcastLocalEvent({ type: 'game_start', gameStartTs: window.state.gameStartTs, vipId: window.state.vipId });
             enterGameScreen();
         }
 
@@ -1267,6 +1412,9 @@
                 'bot_ghost': { pseudo: 'Ghost', role: 'fugitif', lat: 45.5365, lng: -73.204, isBot: true, pin: '4829' },
                 'bot_nova': { pseudo: 'Nova', role: 'fugitif', lat: 45.531, lng: -73.212, isBot: true, pin: '7314' },
             };
+            if (window.state.gameMode === 'vip') {
+                window.state.vipId = 'bot_ghost';
+            }
             enterGameScreen();
             showToast('Mode Démo activé ! Codes démo : Ghost (4829), Nova (7314)', 'amber');
         }
@@ -1309,6 +1457,7 @@
             updateTransportUI();
             updateShrinkUI();
             updateHuntersVisibilityUI();
+            updateGameModeUI();
             if (window.lucide) lucide.createIcons();
         }
 
@@ -1318,7 +1467,7 @@
             document.getElementById('screen-home').classList.remove('hidden');
         }
 
-        // ==================== TRANSPORT RULES ====================
+        // ==================== TRANSPORT & GAME MODE SETTINGS ====================
         function toggleTransport(type) {
             if (type === 'bikes') window.state.allowBikes = !window.state.allowBikes;
             if (type === 'vehicles') window.state.allowVehicles = !window.state.allowVehicles;
@@ -1347,7 +1496,28 @@
             if (vehBadge) vehBadge.className = window.state.allowVehicles ? 'text-emerald-400' : 'text-slate-600 line-through';
         }
 
-        // ==================== SHRINKING ZONE ====================
+        function updateGameModeSettings() {
+            const modeEl = document.getElementById('lobby-game-mode');
+            const assignEl = document.getElementById('lobby-vip-assign');
+            const revealEl = document.getElementById('lobby-vip-reveal-delay');
+            if (modeEl) window.state.gameMode = modeEl.value || 'classic';
+            if (assignEl) window.state.vipAssignMode = assignEl.value || 'random';
+            if (revealEl) window.state.vipRevealDelaySec = parseInt(revealEl.value, 10) || 300;
+            updateGameModeUI();
+            renderLobbyPlayers();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+        }
+
+        function updateGameModeUI() {
+            const isVip = window.state.gameMode === 'vip';
+            document.getElementById('lobby-vip-options')?.classList.toggle('hidden', !isVip);
+            document.getElementById('hud-vip-box')?.classList.toggle('hidden', !isVip);
+            const modeSel = document.getElementById('lobby-game-mode');
+            if (modeSel) modeSel.value = window.state.gameMode;
+        }
+
         function toggleShrinkZone() {
             window.state.shrinkEnabled = !window.state.shrinkEnabled;
             updateShrinkUI();
@@ -1436,7 +1606,6 @@
                 window.state.initialZoneRadius = window.state.zoneRadius || 800;
             }
             const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 10) / 100);
-            // Plafond absolu : la zone ne rétrécit jamais de plus de 90% (garde au moins 10% du rayon initial)
             const maxShrinkFloor = Math.max(window.state.shrinkMinRadius, Math.round(window.state.initialZoneRadius * 0.1));
             const nextRadius = Math.max(maxShrinkFloor, Math.round(window.state.zoneRadius * factor));
             if (nextRadius < window.state.zoneRadius) {
@@ -1633,12 +1802,17 @@
             updateRoleUI();
             updateTransportUI();
             updateShrinkUI();
+            updateGameModeUI();
             if (!window.state.gameStartTs) window.state.gameStartTs = Date.now();
             window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
             window.state.shrinkActive = false;
             document.getElementById('hud-room-code').textContent = window.state.roomCode;
             document.getElementById('btn-owner-restart').classList.toggle('hidden', !window.state.isHost);
             document.getElementById('demo-tools-box').classList.toggle('hidden', !window.state.isDemoMode);
+
+            if (window.state.gameMode === 'vip' && window.state.vipId === window.state.userId) {
+                showToast('👑 TU ES LE VIP ! Les fugitifs doivent te protéger.', 'amber');
+            }
 
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.joinRoom(window.state.roomCode);
@@ -1702,7 +1876,6 @@
                 if (statusEl) statusEl.textContent = window.state.zoneCityName || 'Ville';
                 if (fit) window.state.map.fitBounds(window.state.zonePolygonLayer.getBounds(), { padding: [24, 24] });
             } else {
-                // Zone initiale (toujours visible en gris pour montrer la partie morte)
                 const baseRadius = window.state.initialZoneRadius || window.state.zoneRadius;
                 if (baseRadius > window.state.zoneRadius) {
                     window.state.initialZoneCircle = L.circle(window.state.zoneCenter, {
@@ -1716,7 +1889,6 @@
                     }).addTo(window.state.map);
                 }
 
-                // Zone active actuelle
                 window.state.zoneCircle = L.circle(window.state.zoneCenter, {
                     radius: window.state.zoneRadius,
                     color: '#f59e0b',
@@ -1726,7 +1898,6 @@
                     interactive: false
                 }).addTo(window.state.map);
 
-                // Aperçu du prochain cercle si le rétrécissement est activé
                 if (window.state.shrinkEnabled) {
                     const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 10) / 100);
                     const maxShrinkFloor = Math.max(window.state.shrinkMinRadius, Math.round(baseRadius * 0.1));
@@ -1761,7 +1932,7 @@
             const badge = document.getElementById('hud-role-badge');
             const roleTxt = document.getElementById('hud-role-text');
             if (badge) badge.className = `px-3 py-1.5 rounded-xl border backdrop-blur-md shadow-lg text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-1.5 ${isHunter ? 'bg-red-600/90 border-red-400/50' : 'bg-emerald-600/90 border-emerald-400/50'}`;
-            if (roleTxt) roleTxt.textContent = isHunter ? 'CHASSEUR' : 'FUGITIF';
+            if (roleTxt) roleTxt.textContent = isHunter ? 'CHASSEUR' : (window.state.gameMode === 'vip' && window.state.vipId === window.state.userId ? '👑 VIP' : 'FUGITIF');
 
             document.getElementById('btn-action-capture').classList.toggle('hidden', !isHunter);
             document.getElementById('btn-action-mycode').classList.toggle('hidden', isHunter);
@@ -1780,25 +1951,36 @@
             const now = Date.now();
             const existing = new Set(Object.keys(window.state.markers));
 
+            let hasNearbyDownedTeammate = false;
+
             Object.entries(window.state.players).forEach(([id, p]) => {
                 existing.delete(id);
                 const isMe = id === window.state.userId;
                 const sameTeam = p.role === window.state.role;
+                const isDowned = p.downedUntil && p.downedUntil > now;
+                const isRespawning = p.respawnUntil && p.respawnUntil > now;
                 const speedExposed = (p.speedExposedUntil && p.speedExposedUntil > now) || (isMe && window.state.speedPenaltyUntil > now);
                 const hunterVisibleToRunner = window.state.role === 'fugitif' && p.role === 'chasseur' && (!window.state.huntersPingOnly || pingActive || speedExposed);
-                const runnerVisibleToHunter = window.state.role === 'chasseur' && p.role === 'fugitif' && (pingActive || speedExposed);
+                const runnerVisibleToHunter = window.state.role === 'chasseur' && p.role === 'fugitif' && !isDowned && !isRespawning && (pingActive || speedExposed);
                 const shouldShow = isMe || sameTeam || hunterVisibleToRunner || runnerVisibleToHunter;
+
+                if (!isMe && window.state.role === 'fugitif' && p.role === 'fugitif' && isDowned) {
+                    const d = haversineDistanceMeters(window.state.myCoords[0], window.state.myCoords[1], p.lat, p.lng);
+                    if (d <= 25) hasNearbyDownedTeammate = true;
+                }
 
                 if (!shouldShow) {
                     if (window.state.markers[id]) { window.state.map.removeLayer(window.state.markers[id]); delete window.state.markers[id]; }
                     return;
                 }
 
-                const color = p.role === 'chasseur' ? '#ef4444' : '#22c55e';
-                const ringHtml = (p.role === 'fugitif' && (pingActive || speedExposed)) || (p.role === 'chasseur' && window.state.huntersPingOnly && (pingActive || speedExposed)) ? '<div class="radar-ping-ring"></div>' : '';
+                const isVipVisible = window.state.gameMode === 'vip' && window.state.vipId === id && (window.state.role === 'fugitif' || window.state.vipRevealed);
+                const color = isDowned ? '#f59e0b' : (p.role === 'chasseur' ? '#ef4444' : '#22c55e');
+                const ringHtml = (p.role === 'fugitif' && (pingActive || speedExposed || isDowned)) || (p.role === 'chasseur' && window.state.huntersPingOnly && (pingActive || speedExposed)) ? '<div class="radar-ping-ring"></div>' : '';
+                const labelSuffix = isVipVisible ? ' 👑' : (isDowned ? ' 🩸' : '');
                 const icon = L.divIcon({
                     className: 'custom-player-marker',
-                    html: `<div style="position:relative;width:14px;height:14px;">${ringHtml}<div style="width:14px;height:14px;border-radius:9999px;background:${color};border:2.5px solid #fff;box-shadow:0 0 10px ${color};"></div><div style="position:absolute;top:16px;left:50%;transform:translateX(-50%);background:rgba(11,15,23,0.9);color:#fff;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;white-space:nowrap;border:1px solid rgba(255,255,255,0.2);">${p.pseudo}</div></div>`,
+                    html: `<div style="position:relative;width:14px;height:14px;">${ringHtml}<div style="width:14px;height:14px;border-radius:9999px;background:${color};border:2.5px solid #fff;box-shadow:0 0 10px ${color};"></div><div style="position:absolute;top:16px;left:50%;transform:translateX(-50%);background:rgba(11,15,23,0.9);color:#fff;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;white-space:nowrap;border:1px solid rgba(255,255,255,0.2);">${p.pseudo}${labelSuffix}</div></div>`,
                     iconSize: [14, 14],
                     iconAnchor: [7, 7],
                 });
@@ -1809,6 +1991,8 @@
                     window.state.markers[id] = L.marker([p.lat, p.lng], { icon }).addTo(window.state.map);
                 }
             });
+
+            document.getElementById('btn-action-revive')?.classList.toggle('hidden', !hasNearbyDownedTeammate || (window.state.downedUntil > now));
 
             existing.forEach(id => {
                 window.state.map.removeLayer(window.state.markers[id]);
@@ -1907,6 +2091,12 @@
             window.state.gpsWatchId = navigator.geolocation.watchPosition(
                 (pos) => {
                     const { latitude, longitude, speed } = pos.coords;
+                    if (window.state.downedUntil > Date.now() && window.state.downedAnchorCoords) {
+                        const movedDist = haversineDistanceMeters(window.state.downedAnchorCoords[0], window.state.downedAnchorCoords[1], latitude, longitude);
+                        if (movedDist > 8) {
+                            showToast('⚠️ Tu es à terre ! Reste sur place en attendant une réanimation.', 'red');
+                        }
+                    }
                     evaluateSpeedAntiCheat(latitude, longitude, speed);
                     window.state.myCoords = [latitude, longitude];
                     if (window.state.players[window.state.userId]) {
@@ -1952,7 +2142,89 @@
 
         function syncTimersFromClock() {
             if (!window.state.gameStartTs) return;
-            const elapsedSec = Math.max(0, Math.floor((Date.now() - window.state.gameStartTs) / 1000));
+            const now = Date.now();
+            const elapsedSec = Math.max(0, Math.floor((now - window.state.gameStartTs) / 1000));
+
+            // VIP Reveal Timer & Downed / Respawn status
+            if (window.state.gameMode === 'vip') {
+                const revealLeft = Math.max(0, (window.state.vipRevealDelaySec || 300) - elapsedSec);
+                const vipStatusEl = document.getElementById('hud-vip-status');
+                const vipPlayer = window.state.players[window.state.vipId];
+                if (revealLeft === 0 && !window.state.vipRevealed && window.state.vipId) {
+                    window.state.vipRevealed = true;
+                    const vipName = vipPlayer ? vipPlayer.pseudo : 'VIP';
+                    playBeep(780, 0.25);
+                    showToast(`👑 LE VIP EST RÉVÉLÉ : ${vipName} !`, 'amber');
+                    if (window.state.isHost) {
+                        if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                            window.firebaseSync.syncRoomConfig();
+                        }
+                        broadcastLocalEvent({ type: 'vip_revealed', vipId: window.state.vipId, vipPseudo: vipName });
+                    }
+                    updateMapMarkers();
+                }
+                if (vipStatusEl) {
+                    if (window.state.vipRevealed || window.state.role === 'fugitif') {
+                        vipStatusEl.textContent = `VIP: ${vipPlayer ? vipPlayer.pseudo : '---'}`;
+                    } else {
+                        const vmm = String(Math.floor(revealLeft / 60)).padStart(2, '0');
+                        const vss = String(revealLeft % 60).padStart(2, '0');
+                        vipStatusEl.textContent = `VIP dans ${vmm}:${vss}`;
+                    }
+                }
+
+                // Check downed players (2 min timeout -> convert to Hunter)
+                Object.entries(window.state.players).forEach(([id, p]) => {
+                    if (p.role === 'fugitif' && p.downedUntil && p.downedUntil > 0 && now >= p.downedUntil) {
+                        p.downedUntil = 0;
+                        p.role = 'chasseur';
+                        if (id === window.state.userId) {
+                            window.state.downedUntil = 0;
+                            window.state.role = 'chasseur';
+                            updateRoleUI();
+                            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                                window.firebaseSync.syncMyPlayer();
+                            }
+                        }
+                        showToast(`💀 ${p.pseudo} n'a pas été réanimé à temps et devient Chasseur !`, 'red');
+                        updateMapMarkers();
+                    }
+                });
+
+                // Local downed & respawn banners
+                const downedBanner = document.getElementById('downed-banner');
+                const respawnBanner = document.getElementById('respawn-banner');
+                if (window.state.downedUntil && window.state.downedUntil > now) {
+                    const leftD = Math.ceil((window.state.downedUntil - now) / 1000);
+                    const dmm = String(Math.floor(leftD / 60)).padStart(2, '0');
+                    const dss = String(leftD % 60).padStart(2, '0');
+                    const dTxt = document.getElementById('downed-timer-text');
+                    if (dTxt) dTxt.textContent = `${dmm}:${dss}`;
+                    downedBanner?.classList.remove('hidden');
+                    respawnBanner?.classList.add('hidden');
+                } else {
+                    downedBanner?.classList.add('hidden');
+                    if (window.state.respawnUntil && window.state.respawnUntil > now) {
+                        const leftR = Math.ceil((window.state.respawnUntil - now) / 1000);
+                        const rTxt = document.getElementById('respawn-timer-text');
+                        if (rTxt) rTxt.textContent = `${leftR}s`;
+                        respawnBanner?.classList.remove('hidden');
+                    } else {
+                        if (window.state.respawnUntil && window.state.respawnUntil > 0) {
+                            window.state.respawnUntil = 0;
+                            if (window.state.players[window.state.userId]) window.state.players[window.state.userId].respawnUntil = 0;
+                            showToast('🏃 Tu es de retour dans la course !', 'green');
+                            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                                window.firebaseSync.syncMyPlayer();
+                            }
+                        }
+                        respawnBanner?.classList.add('hidden');
+                    }
+                }
+            } else {
+                document.getElementById('downed-banner')?.classList.add('hidden');
+                document.getElementById('respawn-banner')?.classList.add('hidden');
+            }
 
             // Game Duration Countdown
             const gameLeftSec = Math.max(0, (window.state.gameDurationSec || 1800) - elapsedSec);
@@ -1964,8 +2236,11 @@
                 window.state.gameEndedNotified = true;
                 const remainingRunners = Object.values(window.state.players).filter(p => p.role === 'fugitif').length;
                 const winner = remainingRunners > 0 ? 'fugitif' : 'chasseur';
-                showGameOverModal(winner);
-                broadcastLocalEvent({ type: 'game_over', winner });
+                const reason = window.state.gameMode === 'vip' && winner === 'fugitif'
+                    ? 'Le VIP a survécu jusqu’à la fin du temps imparti !'
+                    : null;
+                showGameOverModal(winner, reason);
+                broadcastLocalEvent({ type: 'game_over', winner, reason });
             }
 
             const cycleSec = window.state.radarIntervalSec + window.state.radarPingDurationSec;
@@ -2032,7 +2307,7 @@
             updateMapMarkers();
         }
 
-        // ==================== CAPTURE PIN ANTI-CHEAT ====================
+        // ==================== CAPTURE PIN & VIP DOWN/REVIVE ====================
         function openMyCodeModal() {
             document.getElementById('my-capture-pin-display').textContent = window.state.myCapturePin;
             document.getElementById('modal-mycode').classList.remove('hidden');
@@ -2083,25 +2358,120 @@
                 return;
             }
             const [runnerId, runner] = matchEntry;
-            applyCaptureEvent(runnerId, runner.pseudo, window.state.pseudo);
-            broadcastLocalEvent({ type: 'capture_confirmed', runnerId, runnerPseudo: runner.pseudo, hunterPseudo: window.state.pseudo });
+            if (window.state.gameMode === 'vip' && runnerId !== window.state.vipId) {
+                const downedUntil = Date.now() + 120000;
+                applyPlayerDownedEvent(runnerId, runner.pseudo, window.state.pseudo, downedUntil);
+                broadcastLocalEvent({ type: 'player_downed', runnerId, runnerPseudo: runner.pseudo, hunterPseudo: window.state.pseudo, downedUntil });
+            } else {
+                applyCaptureEvent(runnerId, runner.pseudo, window.state.pseudo);
+                broadcastLocalEvent({ type: 'capture_confirmed', runnerId, runnerPseudo: runner.pseudo, hunterPseudo: window.state.pseudo });
+            }
             closeCaptureModal();
         }
 
+        function applyPlayerDownedEvent(runnerId, runnerPseudo, hunterPseudo, downedUntil) {
+            if (window.state.players[runnerId]) {
+                window.state.players[runnerId].downedUntil = downedUntil;
+                window.state.players[runnerId].respawnUntil = 0;
+            }
+            if (runnerId === window.state.userId) {
+                window.state.downedUntil = downedUntil;
+                window.state.respawnUntil = 0;
+                window.state.downedAnchorCoords = [...window.state.myCoords];
+                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncMyPlayer();
+                }
+            }
+            playBeep(440, 0.25);
+            showToast(`🩸 ${runnerPseudo} a été touché par ${hunterPseudo} ! Il a 2 min pour être réanimé.`, 'amber');
+            updateMapMarkers();
+            syncTimersFromClock();
+        }
+
+        function requestDownedHelp() {
+            const now = Date.now();
+            if (!window.state.downedUntil || window.state.downedUntil <= now) return;
+            if (now - (window.state.lastHelpAlertTs || 0) < 15000) {
+                const waitSec = Math.ceil((15000 - (now - window.state.lastHelpAlertTs)) / 1000);
+                showToast(`Patiente encore ${waitSec}s avant de renvoyer une alerte.`, 'slate');
+                return;
+            }
+            window.state.lastHelpAlertTs = now;
+            playBeep(740, 0.2);
+            showToast(`🆘 Alerte envoyée à tout le monde (y compris les chasseurs) !`, 'amber');
+            broadcastLocalEvent({ type: 'downed_help_request', runnerId: window.state.userId, pseudo: window.state.pseudo });
+        }
+
+        function reviveNearbyTeammate() {
+            if (window.state.role !== 'fugitif' || window.state.downedUntil > Date.now()) return;
+            const now = Date.now();
+            let nearest = null;
+            let bestDist = 25;
+            Object.entries(window.state.players).forEach(([id, p]) => {
+                if (id === window.state.userId || p.role !== 'fugitif' || !p.downedUntil || p.downedUntil <= now) return;
+                const d = haversineDistanceMeters(window.state.myCoords[0], window.state.myCoords[1], p.lat, p.lng);
+                if (d <= bestDist) {
+                    bestDist = d;
+                    nearest = [id, p];
+                }
+            });
+            if (!nearest) {
+                showToast('Rapproche-toi à moins de 25 m du coéquipier à terre !', 'amber');
+                return;
+            }
+            const [runnerId, runner] = nearest;
+            const respawnUntil = Date.now() + 30000;
+            applyPlayerRevivedEvent(runnerId, runner.pseudo, window.state.pseudo, respawnUntil);
+            broadcastLocalEvent({ type: 'player_revived', runnerId, runnerPseudo: runner.pseudo, reviverPseudo: window.state.pseudo, respawnUntil });
+        }
+
+        function applyPlayerRevivedEvent(runnerId, runnerPseudo, reviverPseudo, respawnUntil) {
+            if (window.state.players[runnerId]) {
+                window.state.players[runnerId].downedUntil = 0;
+                window.state.players[runnerId].respawnUntil = respawnUntil;
+            }
+            if (runnerId === window.state.userId) {
+                window.state.downedUntil = 0;
+                window.state.downedAnchorCoords = null;
+                window.state.respawnUntil = respawnUntil;
+                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncMyPlayer();
+                }
+            }
+            playBeep(760, 0.2);
+            showToast(`✨ ${runnerPseudo} a été réanimé par ${reviverPseudo} ! Retour dans 30s.`, 'green');
+            updateMapMarkers();
+            syncTimersFromClock();
+        }
+
         function applyCaptureEvent(runnerId, runnerPseudo, hunterPseudo) {
-            if (window.state.players[runnerId]) window.state.players[runnerId].role = 'chasseur';
+            if (window.state.players[runnerId]) {
+                window.state.players[runnerId].role = 'chasseur';
+                window.state.players[runnerId].downedUntil = 0;
+                window.state.players[runnerId].respawnUntil = 0;
+            }
             if (runnerId === window.state.userId) {
                 window.state.role = 'chasseur';
+                window.state.downedUntil = 0;
+                window.state.respawnUntil = 0;
                 updateRoleUI();
             }
             const flash = document.getElementById('capture-flash');
             flash.classList.remove('hidden');
             setTimeout(() => flash.classList.add('hidden'), 350);
             playBeep(660, 0.25);
-            showToast(`⚡ ${runnerPseudo} a été capturé par ${hunterPseudo} !`, 'red');
             updateMapMarkers();
 
-            // Vérifier s'il reste des fugitifs en jeu
+            if (window.state.gameMode === 'vip' && runnerId === window.state.vipId && !window.state.gameEndedNotified) {
+                window.state.gameEndedNotified = true;
+                const reason = `Le VIP (${runnerPseudo}) a été capturé par ${hunterPseudo} !`;
+                showGameOverModal('chasseur', reason);
+                broadcastLocalEvent({ type: 'game_over', winner: 'chasseur', reason });
+                return;
+            }
+
+            showToast(`⚡ ${runnerPseudo} a été capturé par ${hunterPseudo} !`, 'red');
+
             const remainingRunners = Object.values(window.state.players).filter(p => p.role === 'fugitif').length;
             if (remainingRunners === 0 && !window.state.gameEndedNotified) {
                 openAllCaughtModal();
@@ -2188,7 +2558,7 @@
             if (broadcast) broadcastLocalEvent({ type: 'game_over', winner: 'chasseur' });
         }
 
-        function showGameOverModal(winner) {
+        function showGameOverModal(winner, customReason = null) {
             const modal = document.getElementById('modal-game-over');
             const card = document.getElementById('game-over-card');
             const iconEl = document.getElementById('game-over-icon');
@@ -2207,9 +2577,9 @@
                 titleEl.className = runnersWon ? 'text-xl font-extrabold text-emerald-400 mb-1' : 'text-xl font-extrabold text-red-400 mb-1';
             }
             if (descEl) {
-                descEl.textContent = runnersWon
+                descEl.textContent = customReason || (runnersWon
                     ? 'Au moins un fugitif a survécu jusqu’à la fin du temps imparti !'
-                    : 'Tous les fugitifs ont été capturés par les chasseurs.';
+                    : 'Tous les fugitifs ont été capturés par les chasseurs.');
             }
             modal.classList.remove('hidden');
             playBeep(runnersWon ? 880 : 300, 0.3);
@@ -2428,6 +2798,9 @@
             window.state.gameStartTs = Date.now();
             window.state.lastShrinkStepApplied = 0;
             window.state.gameEndedNotified = false;
+            window.state.vipRevealed = false;
+            window.state.downedUntil = 0;
+            window.state.respawnUntil = 0;
             window.state.radarCountdownSec = window.state.radarIntervalSec;
             window.state.pingActiveSec = 0;
             window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
@@ -2437,10 +2810,14 @@
             window.state.myCapturePin = String(Math.floor(1000 + Math.random() * 9000));
             Object.values(window.state.players).forEach(p => {
                 p.speedExposedUntil = 0;
+                p.downedUntil = 0;
+                p.respawnUntil = 0;
                 if (p.isBot) p.role = 'fugitif';
             });
             document.getElementById('ping-alert-banner')?.classList.add('hidden');
             document.getElementById('speed-warning-banner')?.classList.add('hidden');
+            document.getElementById('downed-banner')?.classList.add('hidden');
+            document.getElementById('respawn-banner')?.classList.add('hidden');
             updateMapMarkers();
             syncTimersFromClock();
             if (broadcast) {
@@ -2451,6 +2828,23 @@
             }
             showToast('Partie redémarrée !', 'amber');
         }
+
+        // ==================== AUTO-DISCONNECT ON TAB CLOSE ====================
+        function handleTabClose() {
+            if (!window.state.roomCode || window.state.roomCode === 'DEMO' || window.state.isDemoMode) return;
+            const inLobby = !document.getElementById('screen-lobby')?.classList.contains('hidden');
+            const inGame = !document.getElementById('screen-game')?.classList.contains('hidden');
+            if (!inLobby && !inGame) return;
+            saveReconnectSession();
+            if (window.firebaseSync && window.firebaseSync.enabled) {
+                window.firebaseSync.markPlayerLeft();
+            }
+            if (window.state.broadcastChannel) {
+                window.state.broadcastChannel.postMessage({ type: 'player_left', userId: window.state.userId, roomCode: window.state.roomCode });
+            }
+        }
+        window.addEventListener('pagehide', handleTabClose);
+        window.addEventListener('beforeunload', handleTabClose);
 
         // ==================== RESYNC ON SCREEN WAKE ====================
         document.addEventListener('visibilitychange', () => {
@@ -2466,27 +2860,6 @@
                 }
             }
         });
-
-        // ==================== AUTO-DISCONNECT ON TAB CLOSE ====================
-        function handleTabClose() {
-            if (!window.state.roomCode || window.state.roomCode === 'DEMO' || window.state.isDemoMode) return;
-            const inLobby = !document.getElementById('screen-lobby')?.classList.contains('hidden');
-            const inGame = !document.getElementById('screen-game')?.classList.contains('hidden');
-            if (!inLobby && !inGame) return;
-            saveReconnectSession();
-            if (window.firebaseSync && window.firebaseSync.enabled) {
-                window.firebaseSync.markPlayerLeft();
-            }
-            if (window.state.broadcastChannel) {
-                window.state.broadcastChannel.postMessage({
-                    type: 'player_left',
-                    userId: window.state.userId,
-                    roomCode: window.state.roomCode
-                });
-            }
-        }
-        window.addEventListener('pagehide', handleTabClose);
-        window.addEventListener('beforeunload', handleTabClose);
 
         // ==================== INIT ====================
         window.addEventListener('DOMContentLoaded', () => {
