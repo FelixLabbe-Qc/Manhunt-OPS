@@ -141,8 +141,12 @@
                         if (typeof cfg.allowBikes === 'boolean') window.state.allowBikes = cfg.allowBikes;
                         if (typeof cfg.allowVehicles === 'boolean') window.state.allowVehicles = cfg.allowVehicles;
                         if (typeof cfg.shrinkEnabled === 'boolean') window.state.shrinkEnabled = cfg.shrinkEnabled;
+                        if (typeof cfg.shrinkRandomCenter === 'boolean') window.state.shrinkRandomCenter = cfg.shrinkRandomCenter;
                         if (typeof cfg.shrinkDelaySec === 'number') window.state.shrinkDelaySec = cfg.shrinkDelaySec;
-                        if (typeof cfg.shrinkPercent === 'number') window.state.shrinkPercent = cfg.shrinkPercent;
+                        if (typeof cfg.shrinkFinalPercent === 'number') window.state.shrinkFinalPercent = cfg.shrinkFinalPercent;
+                        if (Array.isArray(cfg.nextZoneCenter) && cfg.nextZoneCenter.length === 2) window.state.nextZoneCenter = cfg.nextZoneCenter;
+                        else if (cfg.nextZoneCenter === null) window.state.nextZoneCenter = null;
+                        if (typeof cfg.nextZoneRadius === 'number') window.state.nextZoneRadius = cfg.nextZoneRadius;
                         if (typeof cfg.radarIntervalSec === 'number') window.state.radarIntervalSec = cfg.radarIntervalSec;
                         if (typeof cfg.huntersPingOnly === 'boolean') window.state.huntersPingOnly = cfg.huntersPingOnly;
                         if (typeof cfg.gameDurationSec === 'number') window.state.gameDurationSec = cfg.gameDurationSec;
@@ -228,8 +232,11 @@
                         allowBikes: window.state.allowBikes,
                         allowVehicles: window.state.allowVehicles,
                         shrinkEnabled: window.state.shrinkEnabled,
+                        shrinkRandomCenter: !!window.state.shrinkRandomCenter,
                         shrinkDelaySec: window.state.shrinkDelaySec,
-                        shrinkPercent: window.state.shrinkPercent,
+                        shrinkFinalPercent: window.state.shrinkFinalPercent,
+                        nextZoneCenter: window.state.nextZoneCenter || null,
+                        nextZoneRadius: window.state.nextZoneRadius || 0,
                         radarIntervalSec: window.state.radarIntervalSec,
                         huntersPingOnly: window.state.huntersPingOnly,
                         gameDurationSec: window.state.gameDurationSec,
@@ -494,10 +501,13 @@
                     </div>
                     <div id="lobby-vip-options" class="hidden pt-2 border-t border-white/10 space-y-2">
                         <div class="flex items-center justify-between text-[11px] text-slate-400">
-                            <span id="t-vip-assign-lbl">Désignation du VIP</span>
-                            <select id="lobby-vip-assign" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-bold text-emerald-300 focus:outline-none">
-                                <option value="random">Au hasard</option>
-                                <option value="manual">Par les Runners</option>
+                            <span id="t-shrink-final">Rayon final visé</span>
+                            <select id="lobby-shrink-final" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
+                                <option value="10">10% (max -90%)</option>
+                                <option value="20">20% du départ</option>
+                                <option value="30" selected>30% du départ</option>
+                                <option value="40">40% du départ</option>
+                                <option value="50">50% du départ</option>
                             </select>
                         </div>
                         <div class="flex items-center justify-between text-[11px] text-slate-400">
@@ -579,6 +589,12 @@
                         </button>
                     </div>
                     <div id="lobby-shrink-options" class="hidden mt-2.5 pt-2.5 border-t border-white/10 space-y-2">
+                        <div class="flex items-center justify-between text-[11px] text-slate-400">
+                            <span id="t-shrink-random-center">Centre aléatoire</span>
+                            <button onclick="toggleShrinkRandomCenter()" class="px-2.5 py-0.5 rounded-lg border border-white/10 bg-panel text-[10px] font-bold text-red-400 transition">
+                                <span id="lobby-shrink-random-status">NON</span>
+                            </button>
+                        </div>
                         <div class="flex items-center justify-between text-[11px] text-slate-400">
                             <span id="t-shrink-delay">Début du rétrécissement</span>
                             <select id="lobby-shrink-delay" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
@@ -1064,12 +1080,15 @@
             myCoords: [45.534, -73.208],
             mapTheme: 'dark',
             shrinkEnabled: false,
+            shrinkRandomCenter: false,
             shrinkDelaySec: 600,
             shrinkIntervalSec: 120,
-            shrinkPercent: 10,
+            shrinkFinalPercent: 30,
             shrinkCountdownSec: 600,
             shrinkActive: false,
             shrinkMinRadius: 150,
+            nextZoneCenter: null,
+            nextZoneRadius: 0,
             gameMode: 'classic',
             vipAssignMode: 'random',
             vipRevealDelaySec: 300,
@@ -1142,8 +1161,9 @@
                 bikes: "Vélos",
                 vehicles: "Motorisés",
                 shrinkTitle: "Zone qui rétrécit",
+                shrinkRandomCenter: "Centre aléatoire",
                 shrinkDelay: "Début du rétrécissement",
-                shrinkPct: "Réduction à chaque étape",
+                shrinkFinal: "Rayon final visé",
                 prepDuration: "Préparation (Runners)",
                 gameDuration: "Durée de la partie",
                 pingFreq: "Fréquence du ping",
@@ -1222,8 +1242,9 @@
                 bikes: "Bikes",
                 vehicles: "Motorized",
                 shrinkTitle: "Shrinking zone",
+                shrinkRandomCenter: "Random center",
                 shrinkDelay: "Shrink starts after",
-                shrinkPct: "Shrink per step",
+                shrinkFinal: "Target final radius",
                 prepDuration: "Preparation (Runners)",
                 gameDuration: "Game duration",
                 pingFreq: "Ping frequency",
@@ -1307,8 +1328,9 @@
             set('t-bikes', t.bikes);
             set('t-vehicles', t.vehicles);
             set('t-shrink-title', t.shrinkTitle);
+            set('t-shrink-random-center', t.shrinkRandomCenter);
             set('t-shrink-delay', t.shrinkDelay);
-            set('t-shrink-pct', t.shrinkPct);
+            set('t-shrink-final', t.shrinkFinal);
             set('t-prep-duration', t.prepDuration);
             set('t-game-duration', t.gameDuration);
             set('t-ping-freq', t.pingFreq);
@@ -1689,8 +1711,91 @@
                         }
                     },
                     () => {},
-                    { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
+                    { enableHighAccuracy: false, timeout: 8000, maximumAge: 10000 }
                 );
+            }
+        }
+
+        function joinLobbyByCode() {
+            const code = document.getElementById('input-join-code').value.trim().toUpperCase();
+            if (code.length < 4) {
+                showToast(window.state.lang === 'en' ? 'Enter a 4-character code.' : 'Entre un code à 4 caractères.', 'amber');
+                return;
+            }
+            readPseudoOrFallback();
+            window.state.isDemoMode = false;
+            window.state.isHost = false;
+            window.state.joinedAt = Date.now();
+            window.state.roomCode = code;
+            showLobbyScreen();
+        }
+
+        function startDemoGame() {
+            readPseudoOrFallback();
+            window.state.isDemoMode = true;
+            window.state.isHost = true;
+            window.state.roomCode = 'DEMO';
+            window.state.gameStartTs = Date.now();
+            window.state.prepDoneNotified = false;
+            window.state.players = {
+                [window.state.userId]: { pseudo: window.state.pseudo, role: window.state.role, lat: 45.534, lng: -73.208, pin: window.state.myCapturePin },
+                'bot_ghost': { pseudo: 'Ghost', role: 'fugitif', lat: 45.5365, lng: -73.204, isBot: true, pin: '4829' },
+                'bot_nova': { pseudo: 'Nova', role: 'fugitif', lat: 45.531, lng: -73.212, isBot: true, pin: '7314' },
+            };
+            enterGameScreen();
+            showToast(window.state.lang === 'en' ? 'Demo Mode active! Codes: Ghost (4829), Nova (7314)' : 'Mode Démo activé ! Codes démo : Ghost (4829), Nova (7314)', 'amber');
+        }
+
+        function showLobbyScreen() {
+            document.getElementById('screen-home').classList.add('hidden');
+            document.getElementById('screen-game').classList.add('hidden');
+            document.getElementById('screen-lobby').classList.remove('hidden');
+            document.getElementById('lobby-room-code').textContent = window.state.roomCode;
+
+            window.state.players = {
+                [window.state.userId]: {
+                    pseudo: window.state.pseudo,
+                    role: window.state.role,
+                    lat: window.state.myCoords[0],
+                    lng: window.state.myCoords[1],
+                    pin: window.state.myCapturePin,
+                    joinedAt: window.state.joinedAt || Date.now()
+                }
+            };
+            selectRole(window.state.role);
+            updateHostUI();
+
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.joinRoom(window.state.roomCode);
+            }
+
+            const qrEl = document.getElementById('lobby-qrcode');
+            if (qrEl) {
+                qrEl.innerHTML = '';
+                try {
+                    const url = `${window.location.origin}${window.location.pathname}?room=${window.state.roomCode}`;
+                    new QRCode(qrEl, { text: url, width: 132, height: 132 });
+                } catch (e) {}
+            }
+            updateTransportUI();
+            updateShrinkUI();
+            updateHuntersVisibilityUI();
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function leaveToHome() {
+            document.getElementById('screen-lobby').classList.add('hidden');
+            document.getElementById('screen-game').classList.add('hidden');
+            document.getElementById('screen-home').classList.remove('hidden');
+        }
+
+        // ==================== TRANSPORT RULES ====================
+        function toggleTransport(type) {
+            if (type === 'bikes') window.state.allowBikes = !window.state.allowBikes;
+            if (type === 'vehicles') window.state.allowVehicles = !window.state.allowVehicles;
+            updateTransportUI();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
             }
         }
 
@@ -1713,24 +1818,51 @@
             if (vehBadge) vehBadge.className = window.state.allowVehicles ? 'text-emerald-400' : 'text-slate-600 line-through';
         }
 
-        // ==================== SHRINKING ZONE & SETTINGS ====================
-        function toggleShrinkZone() {
-            window.state.shrinkEnabled = !window.state.shrinkEnabled;
-            updateShrinkUI();
+        // ==================== ZONE & SHRINKING ====================
+        function setZoneMode(mode) {
+            window.state.zoneMode = mode;
+            const isCircle = mode === 'circle';
+            document.getElementById('lobby-circle-controls')?.classList.toggle('hidden', !isCircle);
+            document.getElementById('lobby-city-controls')?.classList.toggle('hidden', isCircle);
+            const cBtn = document.getElementById('lobby-zone-circle-btn');
+            const cityBtn = document.getElementById('lobby-zone-city-btn');
+            if (cBtn) cBtn.className = isCircle ? 'py-2 rounded-xl text-xs font-bold bg-amber-500/20 border border-amber-400 text-amber-300 transition' : 'py-2 rounded-xl text-xs font-bold bg-panel border border-white/10 text-slate-300 transition';
+            if (cityBtn) cityBtn.className = !isCircle ? 'py-2 rounded-xl text-xs font-bold bg-amber-500/20 border border-amber-400 text-amber-300 transition' : 'py-2 rounded-xl text-xs font-bold bg-panel border border-white/10 text-slate-300 transition';
+            drawActiveZone(false);
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig();
             }
         }
 
-        function updateShrinkSettings() {
-            const delayEl = document.getElementById('lobby-shrink-delay');
-            const pctEl = document.getElementById('lobby-shrink-percent');
-            if (delayEl) {
-                window.state.shrinkDelaySec = parseInt(delayEl.value, 10) || 600;
-                window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
+        function updateCircleRadius(val) {
+            window.state.zoneRadius = parseInt(val, 10) || 800;
+            window.state.initialZoneRadius = window.state.zoneRadius;
+            const lLbl = document.getElementById('lobby-radius-label');
+            const lSld = document.getElementById('lobby-radius-slider');
+            if (lLbl) lLbl.textContent = `${window.state.zoneRadius} m`;
+            if (lSld) lSld.value = window.state.zoneRadius;
+            computeNextShrinkZone();
+            drawActiveZone(false);
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
             }
-            if (pctEl) window.state.shrinkPercent = parseInt(pctEl.value, 10) || 10;
+        }
+
+        function toggleShrinkZone() {
+            window.state.shrinkEnabled = !window.state.shrinkEnabled;
+            computeNextShrinkZone();
             updateShrinkUI();
+            drawActiveZone(false);
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+        }
+
+        function toggleShrinkRandomCenter() {
+            window.state.shrinkRandomCenter = !window.state.shrinkRandomCenter;
+            computeNextShrinkZone();
+            updateShrinkUI();
+            drawActiveZone(false);
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig();
             }
@@ -1747,6 +1879,15 @@
             }
         }
 
+        function updateGameDurationSettings() {
+            const durEl = document.getElementById('lobby-game-duration');
+            if (durEl) window.state.gameDurationSec = parseInt(durEl.value, 10) || 1800;
+            computeNextShrinkZone();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+        }
+
         function updateRadarSettings() {
             const radarEl = document.getElementById('lobby-radar-interval');
             if (radarEl) {
@@ -1758,19 +1899,10 @@
             }
         }
 
-        function updateGameDurationSettings() {
-            const durEl = document.getElementById('lobby-game-duration');
-            if (durEl) window.state.gameDurationSec = parseInt(durEl.value, 10) || 1800;
-            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncRoomConfig();
-            }
-        }
-
         function toggleHuntersPingOnly() {
             window.state.huntersPingOnly = !window.state.huntersPingOnly;
             updateHuntersVisibilityUI();
             updateMapMarkers();
-            updateTeamCountersUI();
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig();
             }
@@ -1784,14 +1916,80 @@
             el.className = window.state.huntersPingOnly ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold';
         }
 
+        function getShrinkTargetRadius(baseRadius) {
+            const pct = Math.max(10, Math.min(90, window.state.shrinkFinalPercent || 30));
+            const maxFloor = Math.max(window.state.shrinkMinRadius || 150, Math.round(baseRadius * 0.1));
+            return Math.max(maxFloor, Math.round(baseRadius * (pct / 100)));
+        }
+
+        function computeNextShrinkZone() {
+            if (!window.state.shrinkEnabled) {
+                window.state.nextZoneCenter = null;
+                window.state.nextZoneRadius = 0;
+                return;
+            }
+            const baseRadius = window.state.initialZoneRadius || window.state.zoneRadius || 800;
+            const targetRadius = getShrinkTargetRadius(baseRadius);
+            const totalShrinkWindow = Math.max(window.state.shrinkIntervalSec, (window.state.gameDurationSec || 1800) - (window.state.shrinkDelaySec || 600));
+            const totalSteps = Math.max(1, Math.floor(totalShrinkWindow / window.state.shrinkIntervalSec));
+            const currentStep = Math.max(0, window.state.lastShrinkStepApplied || 0);
+            const remainingSteps = Math.max(1, totalSteps - currentStep);
+            const drop = Math.max(0, (window.state.zoneRadius - targetRadius) / remainingSteps);
+            const nextRadius = Math.max(targetRadius, Math.round(window.state.zoneRadius - drop));
+            window.state.nextZoneRadius = nextRadius;
+            if (nextRadius >= window.state.zoneRadius) {
+                window.state.nextZoneCenter = [...window.state.zoneCenter];
+                return;
+            }
+            if (window.state.shrinkRandomCenter) {
+                const maxShift = Math.max(0, window.state.zoneRadius - nextRadius);
+                const shiftDist = maxShift * Math.sqrt(Math.random());
+                const bearing = Math.random() * Math.PI * 2;
+                window.state.nextZoneCenter = offsetLatLng(window.state.zoneCenter[0], window.state.zoneCenter[1], shiftDist, bearing);
+            } else {
+                window.state.nextZoneCenter = [...window.state.zoneCenter];
+            }
+        }
+
+        function updateShrinkSettings() {
+            const delayEl = document.getElementById('lobby-shrink-delay');
+            const finalEl = document.getElementById('lobby-shrink-final');
+            if (delayEl) {
+                window.state.shrinkDelaySec = parseInt(delayEl.value, 10) || 600;
+                window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
+            }
+            if (finalEl) window.state.shrinkFinalPercent = parseInt(finalEl.value, 10) || 30;
+            computeNextShrinkZone();
+            updateShrinkUI();
+            drawActiveZone(false);
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+        }
+
+        function offsetLatLng(lat, lng, distanceMeters, bearingRad) {
+            const R = 6371000;
+            const lat1 = (lat * Math.PI) / 180;
+            const lon1 = (lng * Math.PI) / 180;
+            const dR = distanceMeters / R;
+            const lat2 = Math.asin(Math.sin(lat1) * Math.cos(dR) + Math.cos(lat1) * Math.sin(dR) * Math.cos(bearingRad));
+            const lon2 = lon1 + Math.atan2(Math.sin(bearingRad) * Math.sin(dR) * Math.cos(lat1), Math.cos(dR) - Math.sin(lat1) * Math.sin(lat2));
+            return [(lat2 * 180) / Math.PI, (lon2 * 180) / Math.PI];
+        }
+
         function updateShrinkUI() {
             const t = I18N[window.state.lang] || I18N.fr;
             const statusEl = document.getElementById('lobby-shrink-status');
+            const randomEl = document.getElementById('lobby-shrink-random-status');
             const optsEl = document.getElementById('lobby-shrink-options');
             const hudBox = document.getElementById('hud-shrink-box');
             if (statusEl) {
                 statusEl.textContent = window.state.shrinkEnabled ? t.yes : t.no;
                 statusEl.className = window.state.shrinkEnabled ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold';
+            }
+            if (randomEl) {
+                randomEl.textContent = window.state.shrinkRandomCenter ? t.yes : t.no;
+                randomEl.className = window.state.shrinkRandomCenter ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold';
             }
             if (optsEl) optsEl.classList.toggle('hidden', !window.state.shrinkEnabled);
             if (hudBox) hudBox.classList.toggle('hidden', !window.state.shrinkEnabled);
@@ -1805,11 +2003,16 @@
                 window.state.initialZoneRadius = window.state.zoneRadius;
             }
             if (!window.state.initialZoneRadius) window.state.initialZoneRadius = window.state.zoneRadius || 800;
-            const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 10) / 100);
-            const maxShrinkFloor = Math.max(window.state.shrinkMinRadius, Math.round(window.state.initialZoneRadius * 0.1));
-            const nextRadius = Math.max(maxShrinkFloor, Math.round(window.state.zoneRadius * factor));
+            if (!window.state.nextZoneRadius || !window.state.nextZoneCenter) {
+                computeNextShrinkZone();
+            }
+            const nextRadius = window.state.nextZoneRadius || window.state.zoneRadius;
             if (nextRadius < window.state.zoneRadius) {
                 window.state.zoneRadius = nextRadius;
+                if (window.state.shrinkRandomCenter && Array.isArray(window.state.nextZoneCenter)) {
+                    window.state.zoneCenter = [...window.state.nextZoneCenter];
+                }
+                computeNextShrinkZone();
                 const lSld = document.getElementById('lobby-radius-slider');
                 const lLbl = document.getElementById('lobby-radius-label');
                 if (lSld) lSld.value = nextRadius;
@@ -1817,35 +2020,13 @@
                 drawActiveZone(false);
                 checkPlayerZoneStatus();
                 playBeep(520, 0.22);
-                showToast(window.state.lang === 'en' ? `📉 Zone shrinking! New radius: ${nextRadius} m` : `📉 La zone rétrécit ! Nouveau rayon : ${nextRadius} m`, 'amber');
+                const movedTxt = window.state.shrinkRandomCenter
+                    ? (window.state.lang === 'en' ? ' (new center!)' : ' (nouveau centre !)')
+                    : '';
+                showToast(window.state.lang === 'en' ? `📉 Zone shrinking! New radius: ${nextRadius} m${movedTxt}` : `📉 La zone rétrécit ! Nouveau rayon : ${nextRadius} m${movedTxt}`, 'amber');
                 if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                     window.firebaseSync.syncRoomConfig();
                 }
-            }
-        }
-
-        // ==================== ZONE & CITY AUTOCOMPLETE ====================
-        function setZoneMode(mode) {
-            window.state.zoneMode = mode;
-            const isCircle = mode === 'circle';
-            document.getElementById('lobby-circle-controls')?.classList.toggle('hidden', !isCircle);
-            document.getElementById('lobby-city-controls')?.classList.toggle('hidden', isCircle);
-            drawActiveZone(false);
-            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncRoomConfig();
-            }
-        }
-
-        function updateCircleRadius(val) {
-            window.state.zoneRadius = parseInt(val, 10);
-            window.state.initialZoneRadius = window.state.zoneRadius;
-            const lLbl = document.getElementById('lobby-radius-label');
-            const lSld = document.getElementById('lobby-radius-slider');
-            if (lLbl) lLbl.textContent = `${window.state.zoneRadius} m`;
-            if (lSld) lSld.value = window.state.zoneRadius;
-            drawActiveZone(false);
-            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncRoomConfig();
             }
         }
 
@@ -2038,11 +2219,13 @@
                     radius: window.state.zoneRadius, color: '#f59e0b', weight: 2.5, fillColor: '#f59e0b', fillOpacity: 0.08, interactive: false
                 }).addTo(window.state.map);
                 if (window.state.shrinkEnabled) {
-                    const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 10) / 100);
-                    const maxShrinkFloor = Math.max(window.state.shrinkMinRadius, Math.round(baseRadius * 0.1));
-                    const nextRadius = Math.max(maxShrinkFloor, Math.round(window.state.zoneRadius * factor));
+                    const targetRadius = getShrinkTargetRadius(baseRadius);
+                    const nextRadius = window.state.nextZoneRadius || Math.max(targetRadius, Math.round((window.state.zoneRadius + targetRadius) / 2));
+                    const previewCenter = (window.state.shrinkRandomCenter && Array.isArray(window.state.nextZoneCenter))
+                        ? window.state.nextZoneCenter
+                        : window.state.zoneCenter;
                     if (nextRadius < window.state.zoneRadius) {
-                        window.state.nextZoneCircle = L.circle(window.state.zoneCenter, {
+                        window.state.nextZoneCircle = L.circle(previewCenter, {
                             radius: nextRadius, color: '#38bdf8', weight: 2, dashArray: '6, 8', fill: false, interactive: false
                         }).addTo(window.state.map);
                     }
