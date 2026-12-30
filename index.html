@@ -147,28 +147,28 @@
                         if (typeof cfg.huntersPingOnly === 'boolean') window.state.huntersPingOnly = cfg.huntersPingOnly;
                         if (typeof cfg.gameDurationSec === 'number') window.state.gameDurationSec = cfg.gameDurationSec;
                         if (typeof cfg.prepDurationSec === 'number') window.state.prepDurationSec = cfg.prepDurationSec;
+                        if (typeof cfg.gameStartTs === 'number' && cfg.gameStartTs > 0) window.state.gameStartTs = cfg.gameStartTs;
                         if (cfg.gameMode) window.state.gameMode = cfg.gameMode;
                         if (cfg.vipAssignMode) window.state.vipAssignMode = cfg.vipAssignMode;
                         if (typeof cfg.vipRevealDelaySec === 'number') window.state.vipRevealDelaySec = cfg.vipRevealDelaySec;
                         if (typeof cfg.vipId === 'string') window.state.vipId = cfg.vipId;
-                        if (typeof cfg.vipRevealed === 'boolean') window.state.vipRevealed = cfg.vipRevealed;
-                        if (typeof cfg.gameStartTs === 'number' && cfg.gameStartTs > 0) window.state.gameStartTs = cfg.gameStartTs;
                         if (typeof updateTransportUI === 'function') updateTransportUI();
                         if (typeof updateShrinkUI === 'function') updateShrinkUI();
                         if (typeof updateHuntersVisibilityUI === 'function') updateHuntersVisibilityUI();
                         if (typeof drawActiveZone === 'function') drawActiveZone(false);
                         if (typeof updateMapMarkers === 'function') updateMapMarkers();
+                        if (typeof updateTeamCountersUI === 'function') updateTeamCountersUI();
                         if (typeof syncTimersFromClock === 'function') syncTimersFromClock();
                     }
                     if (cfg.status === 'playing' && !document.getElementById('screen-lobby').classList.contains('hidden')) {
                         enterGameScreen();
                     } else if (cfg.status === 'lobby' && !window.state.isHost && !document.getElementById('screen-game').classList.contains('hidden')) {
                         returnToLobby(false);
-                        showToast("L'Owner a ramené tout le monde au lobby !", 'amber');
+                        showToast(window.state.lang === 'en' ? "The Host brought everyone back to the lobby!" : "L'Owner a ramené tout le monde au lobby !", 'amber');
                     }
                 }, (err) => console.warn('Firestore meta error:', err));
 
-                // Écouter le chat en temps réel
+                // Écouter le chat d'équipe en temps réel
                 const chatCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_chat`);
                 const unsubChat = onSnapshot(chatCol, (snap) => {
                     const nextMsgs = { chasseur: [], fugitif: [], global: [] };
@@ -202,52 +202,7 @@
                     const data = snap.data();
                     if (!data || !data.ts || data.ts <= lastEvTs) return;
                     lastEvTs = data.ts;
-                    if (data.type === 'capture_confirmed') {
-                        applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
-                    } else if (data.type === 'player_downed') {
-                        applyPlayerDownedEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo, data.downedUntil);
-                    } else if (data.type === 'player_revived') {
-                        applyPlayerRevivedEvent(data.runnerId, data.runnerPseudo, data.reviverPseudo, data.respawnUntil);
-                    } else if (data.type === 'downed_help_request') {
-                        playBeep(740, 0.2);
-                        showToast(`🆘 ${data.pseudo} est à terre et demande de l'aide !`, 'amber');
-                    } else if (data.type === 'speed_alert') {
-                        showToast(`⚠️ ${data.pseudo} a dépassé la limite (${data.speed} km/h) !`, 'amber');
-                        if (data.runnerId && window.state.players[data.runnerId]) {
-                            window.state.players[data.runnerId].speedExposedUntil = Date.now() + 60000;
-                            updateMapMarkers();
-                        }
-                    } else if (data.type === 'game_start') {
-                        if (data.gameStartTs) window.state.gameStartTs = data.gameStartTs;
-                        window.state.lastShrinkStepApplied = 0;
-                        window.state.prepDoneNotified = false;
-                        if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
-                            enterGameScreen();
-                        }
-                    } else if (data.type === 'player_left') {
-                        handlePlayerLeftEvent(data.userId, data.pseudo, data.wasHost);
-                    } else if (data.type === 'player_kicked') {
-                        handlePlayerKickedEvent(data.userId, data.pseudo);
-                    } else if (data.type === 'player_returned_lobby') {
-                        if (data.userId !== window.state.userId) {
-                            showToast(`↩️ ${data.pseudo || 'Un joueur'} est retourné au lobby.`, 'slate');
-                        }
-                    } else if (data.type === 'all_runners_caught') {
-                        openAllCaughtModal();
-                    } else if (data.type === 'restore_runner') {
-                        if (window.state.players[data.runnerId]) window.state.players[data.runnerId].role = 'fugitif';
-                        if (data.runnerId === window.state.userId) { window.state.role = 'fugitif'; updateRoleUI(); }
-                        updateMapMarkers();
-                        renderAllCaughtPlayersList();
-                    } else if (data.type === 'resume_game_fix') {
-                        closeAllCaughtModal();
-                        showToast("La partie continue ! Des fugitifs ont été remis en jeu.", 'green');
-                    } else if (data.type === 'game_over') {
-                        closeAllCaughtModal();
-                        showGameOverModal(data.winner);
-                    } else if (data.type === 'game_restart') {
-                        performGameRestart(false);
-                    }
+                    handleIncomingEvent(data);
                 }, (err) => console.warn('Firestore events error:', err));
 
                 this.unsubs = [unsubPlayers, unsubMeta, unsubChat, unsubEvents];
@@ -283,7 +238,6 @@
                         vipAssignMode: window.state.vipAssignMode,
                         vipRevealDelaySec: window.state.vipRevealDelaySec,
                         vipId: window.state.vipId || '',
-                        vipRevealed: !!window.state.vipRevealed,
                         gameStartTs: window.state.gameStartTs || 0,
                         updatedAt: Date.now()
                     };
@@ -304,10 +258,10 @@
                         lat: window.state.myCoords[0],
                         lng: window.state.myCoords[1],
                         pin: window.state.myCapturePin,
-                        joinedAt: window.state.joinedAt || Date.now(),
+                        speedExposedUntil: window.state.speedPenaltyUntil || 0,
                         downedUntil: window.state.downedUntil || 0,
                         respawnUntil: window.state.respawnUntil || 0,
-                        speedExposedUntil: window.state.speedPenaltyUntil || 0,
+                        joinedAt: window.state.joinedAt || Date.now(),
                         status: 'online',
                         updatedAt: Date.now()
                     }, { merge: true });
@@ -326,13 +280,13 @@
                 }
             },
 
-            async kickPlayer(targetId) {
-                if (!this.enabled || !this.user || !window.state.isHost || !window.state.roomCode || window.state.roomCode === 'DEMO' || !targetId) return;
+            async markSpecificPlayerLeft(targetId) {
+                if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
                 try {
                     const pRef = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_players`, targetId);
-                    await setDoc(pRef, { status: 'left', kickedAt: Date.now(), updatedAt: Date.now() }, { merge: true });
+                    await setDoc(pRef, { status: 'left', kicked: true, updatedAt: Date.now() }, { merge: true });
                 } catch (e) {
-                    console.warn('Firestore kickPlayer error:', e);
+                    console.warn('Firestore kick error:', e);
                 }
             },
 
@@ -415,11 +369,16 @@
 </head>
 <body class="bg-obsidian text-slate-100 select-none">
 
-    <!-- Language Toggle -->
-    <button id="lang-toggle-btn" onclick="toggleLanguage()" class="fixed top-3 right-3 z-[700] px-2.5 py-1.5 rounded-xl bg-tactical/90 hover:bg-panel border border-white/15 text-[11px] font-mono font-bold text-slate-200 flex items-center gap-1.5 shadow-lg backdrop-blur-md transition">
-        <i data-lucide="globe" class="w-3.5 h-3.5 text-amber-400"></i>
-        <span id="lang-toggle-label">FR</span>
-    </button>
+    <!-- Language & Help Toggles -->
+    <div class="fixed top-2.5 right-2.5 z-[700] flex items-center gap-1.5">
+        <button id="help-toggle-btn" onclick="openHelpModal()" title="Aide / Guide" class="w-8 h-8 rounded-xl bg-tactical/90 hover:bg-panel border border-white/15 text-xs font-mono font-extrabold text-amber-400 flex items-center justify-center shadow-lg backdrop-blur-md transition">
+            ?
+        </button>
+        <button id="lang-toggle-btn" onclick="toggleLanguage()" class="px-2.5 py-1.5 rounded-xl bg-tactical/90 hover:bg-panel border border-white/15 text-[11px] font-mono font-bold text-slate-200 flex items-center gap-1.5 shadow-lg backdrop-blur-md transition">
+            <i data-lucide="globe" class="w-3.5 h-3.5 text-amber-400"></i>
+            <span id="lang-toggle-label">FR</span>
+        </button>
+    </div>
 
     <!-- Toast Container -->
     <div id="toast-container" class="fixed top-14 left-1/2 -translate-x-1/2 z-[900] flex flex-col gap-2 w-[90%] max-w-sm pointer-events-none"></div>
@@ -486,10 +445,10 @@
             <!-- QR Code -->
             <div class="flex flex-col items-center justify-center p-3 bg-white rounded-2xl mb-4">
                 <div id="lobby-qrcode"></div>
-                <div id="t-qr-hint" class="text-[10px] font-mono font-bold text-slate-800 mt-1.5">Scannez pour rejoindre</div>
+                <div id="t-qr-scan" class="text-[10px] font-mono font-bold text-slate-800 mt-1.5">Scannez pour rejoindre</div>
             </div>
 
-            <!-- Role Selector -->
+            <!-- Role Selector (Inside Lobby) -->
             <div class="mb-3">
                 <label id="t-role-label" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Choisis ton rôle</label>
                 <div class="grid grid-cols-2 gap-3">
@@ -516,34 +475,34 @@
                     <span class="flex items-center gap-1.5"><i data-lucide="users" class="w-3.5 h-3.5 text-amber-400"></i> <span id="t-lobby-players">Joueurs dans le lobby</span></span>
                     <span id="lobby-player-count" class="font-mono text-amber-400">1</span>
                 </div>
-                <div id="lobby-players-list" class="space-y-1.5 max-h-28 overflow-y-auto"></div>
+                <div id="lobby-players-list" class="space-y-1.5 max-h-32 overflow-y-auto"></div>
             </div>
 
             <!-- Host-only Settings -->
             <div id="lobby-host-settings">
-                <!-- Game Mode (Classic / Protection VIP) -->
+                <!-- Game Mode (Classic / VIP) -->
                 <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-3 space-y-2">
                     <div class="flex items-center justify-between text-[11px] text-slate-300">
                         <span class="flex items-center gap-1.5 font-bold uppercase tracking-wider">
                             <i data-lucide="crown" class="w-3.5 h-3.5 text-amber-400"></i>
-                            <span id="t-game-mode">Mode de jeu</span>
+                            <span id="t-game-mode-lbl">Mode de jeu</span>
                         </span>
                         <select id="lobby-game-mode" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-bold text-amber-300 focus:outline-none">
-                            <option id="t-mode-classic" value="classic" selected>Manhunt Classique</option>
-                            <option id="t-mode-vip" value="vip">Protection VIP</option>
+                            <option value="classic">Manhunt Classique</option>
+                            <option value="vip">Protection VIP</option>
                         </select>
                     </div>
                     <div id="lobby-vip-options" class="hidden pt-2 border-t border-white/10 space-y-2">
                         <div class="flex items-center justify-between text-[11px] text-slate-400">
-                            <span id="t-vip-assign">Désignation du VIP</span>
-                            <select id="lobby-vip-assign" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-bold text-amber-300 focus:outline-none">
-                                <option id="t-vip-random" value="random" selected>Au hasard</option>
-                                <option id="t-vip-manual" value="manual">Par les Runners</option>
+                            <span id="t-vip-assign-lbl">Désignation du VIP</span>
+                            <select id="lobby-vip-assign" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-bold text-emerald-300 focus:outline-none">
+                                <option value="random">Au hasard</option>
+                                <option value="manual">Par les Runners</option>
                             </select>
                         </div>
                         <div class="flex items-center justify-between text-[11px] text-slate-400">
-                            <span id="t-vip-reveal">Révélation du nom</span>
-                            <select id="lobby-vip-reveal-delay" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
+                            <span id="t-vip-reveal-lbl">Révélation du nom</span>
+                            <select id="lobby-vip-reveal-delay" onchange="updateGameModeSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-red-300 focus:outline-none">
                                 <option value="120">2 min</option>
                                 <option value="300" selected>5 min</option>
                                 <option value="600">10 min</option>
@@ -577,7 +536,7 @@
 
                     <div id="lobby-circle-controls">
                         <div class="flex justify-between text-[11px] text-slate-400 mb-1">
-                            <span id="t-radius">Rayon</span>
+                            <span id="t-radius-lbl">Rayon</span>
                             <span id="lobby-radius-label" class="font-mono text-amber-400 font-bold">800 m</span>
                         </div>
                         <input id="lobby-radius-slider" type="range" min="100" max="5000" step="50" value="800" oninput="updateCircleRadius(this.value)" class="w-full accent-amber-400">
@@ -623,7 +582,7 @@
                         <div class="flex items-center justify-between text-[11px] text-slate-400">
                             <span id="t-shrink-delay">Début du rétrécissement</span>
                             <select id="lobby-shrink-delay" onchange="updateShrinkSettings()" class="bg-panel border border-white/15 rounded-lg px-2 py-1 text-xs font-mono font-bold text-amber-300 focus:outline-none">
-                                <option value="120">2 min (test)</option>
+                                <option value="120">2 min</option>
                                 <option value="300">5 min</option>
                                 <option value="600" selected>10 min</option>
                                 <option value="900">15 min</option>
@@ -643,7 +602,7 @@
                     </div>
                 </div>
 
-                <!-- Prep, Duration, Ping Frequency & Hunters Visibility -->
+                <!-- Timers & Radar Ping -->
                 <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 mb-4 space-y-2.5">
                     <div class="flex items-center justify-between text-[11px] text-slate-300">
                         <span class="flex items-center gap-1.5 font-bold uppercase tracking-wider">
@@ -711,67 +670,67 @@
     <div id="screen-game" class="hidden fixed inset-0 z-[500]">
         <div id="map" class="map-dark-filter"></div>
 
-        <!-- Top HUD -->
+        <!-- Compact 2-line Top HUD -->
         <div class="fixed top-2.5 left-2.5 right-14 z-[550] flex flex-col gap-1 pointer-events-none">
-            <!-- Row 1: Role, Code, Counters + Speed -->
-            <div class="flex items-center justify-between gap-1 pointer-events-auto">
-                <div class="flex items-center gap-1 min-w-0">
-                    <div id="hud-role-badge" class="px-2 py-1 rounded-lg border backdrop-blur-md shadow-lg text-[10px] sm:text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-1 bg-red-600/90 border-red-400/50 shrink-0">
+            <!-- Line 1: Role + Code + Live Counters | Speed -->
+            <div class="flex items-center justify-between gap-1 flex-nowrap">
+                <div class="flex items-center gap-1 pointer-events-auto min-w-0">
+                    <div id="hud-role-badge" class="px-2 py-1 rounded-lg border backdrop-blur-md shadow-lg text-[10px] font-extrabold uppercase tracking-wider text-white flex items-center gap-1 bg-red-600/90 border-red-400/50 whitespace-nowrap">
                         <span id="hud-role-text">CHASSEUR</span>
                     </div>
-                    <div class="px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold text-amber-400 shrink-0" id="hud-room-code">----</div>
-                    <div id="hud-team-counters" class="px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold flex items-center gap-1.5 shrink-0">
-                        <span class="text-red-400">💀 <span id="hud-hunters-count">1</span></span>
+                    <div class="px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold text-amber-400 whitespace-nowrap" id="hud-room-code">----</div>
+                    <div class="px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold flex items-center gap-1.5 whitespace-nowrap">
+                        <span class="text-red-400">💀<span id="hud-hunters-count">1</span></span>
                         <span class="text-slate-600">|</span>
-                        <span class="text-emerald-400">🏃 <span id="hud-runners-count">0</span></span>
+                        <span class="text-emerald-400">🏃<span id="hud-runners-count">0</span></span>
                     </div>
                 </div>
-                <div id="hud-speed-box" class="px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-right shrink-0">
-                    <div id="hud-speed-value" class="text-[10px] font-mono font-bold text-slate-200 leading-none">0 km/h</div>
+                <div id="hud-speed-box" class="px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-right pointer-events-auto whitespace-nowrap">
+                    <div id="hud-speed-value" class="text-[10px] font-mono font-bold text-slate-200">0 km/h</div>
                 </div>
             </div>
 
-            <!-- Row 2: Timers + Transport / Zone -->
-            <div class="flex items-center justify-between gap-1 pointer-events-auto">
-                <div class="flex items-center gap-1 min-w-0">
-                    <div class="px-2 py-1 rounded-lg bg-obsidian/90 border border-sky-400/40 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold text-sky-300 flex items-center gap-1 shrink-0">
+            <!-- Line 2: Timers | Transports & Zone -->
+            <div class="flex items-center justify-between gap-1 flex-nowrap">
+                <div class="flex items-center gap-1 pointer-events-auto">
+                    <div class="px-2 py-0.5 rounded-lg bg-obsidian/90 border border-sky-400/40 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold text-sky-300 flex items-center gap-1 whitespace-nowrap">
                         <i data-lucide="timer" class="w-3 h-3"></i>
                         <span id="hud-game-timer">30:00</span>
                     </div>
-                    <div class="px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold text-slate-200 flex items-center gap-1 shrink-0">
+                    <div class="px-2 py-0.5 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold text-slate-200 flex items-center gap-1 whitespace-nowrap">
                         <i data-lucide="radar" class="w-3 h-3 text-emerald-400"></i>
                         <span id="hud-radar-timer">03:00</span>
                     </div>
-                    <div id="hud-shrink-box" class="hidden px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold text-amber-300 flex items-center gap-1 shrink-0">
+                    <div id="hud-shrink-box" class="hidden px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-400/50 backdrop-blur-md shadow-lg text-[10px] font-mono font-bold text-amber-300 flex items-center gap-1 whitespace-nowrap">
                         <i data-lucide="shrink" class="w-3 h-3"></i>
                         <span id="hud-shrink-timer">10:00</span>
                     </div>
                 </div>
-                <div class="px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg flex items-center gap-1.5 text-[10px] shrink-0">
-                    <span id="hud-bikes-badge" class="text-slate-600 line-through" title="Vélos">🚲</span>
-                    <span id="hud-vehicles-badge" class="text-slate-600 line-through" title="Motorisés">🚗</span>
-                    <span id="hud-zone-status" class="font-mono font-bold text-amber-400 text-[10px]">800 m</span>
+                <div class="px-2 py-0.5 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg flex items-center gap-1.5 text-[10px] pointer-events-auto whitespace-nowrap">
+                    <span id="hud-bikes-badge" class="text-slate-600 line-through">🚲</span>
+                    <span id="hud-vehicles-badge" class="text-slate-600 line-through">🚗</span>
+                    <span id="hud-zone-status" class="font-mono font-bold text-amber-400">800 m</span>
                 </div>
             </div>
         </div>
 
-        <!-- Prep / VIP / Downed / Alert Banners -->
-        <div id="prep-banner" class="hidden fixed top-24 left-1/2 -translate-x-1/2 z-[565] px-4 py-2 rounded-2xl bg-amber-600/95 border border-amber-300 text-white text-xs font-extrabold shadow-2xl text-center">
-            <span id="prep-banner-text">⏳ PRÉPARATION : 05:00 — Les Runners se cachent !</span>
+        <!-- Alert Banners -->
+        <div id="prep-banner" class="hidden fixed top-[4.6rem] left-1/2 -translate-x-1/2 z-[565] px-4 py-1.5 rounded-full bg-amber-500/95 border border-amber-200 text-obsidian text-[11px] font-extrabold shadow-xl whitespace-nowrap">
+            <span id="prep-banner-text">⏳ PRÉPARATION : 05:00</span>
         </div>
-        <div id="downed-banner" class="hidden fixed top-24 left-1/2 -translate-x-1/2 z-[565] px-4 py-2 rounded-2xl bg-red-700/95 border border-red-300 text-white text-xs font-extrabold shadow-2xl text-center flex flex-col items-center gap-1.5">
-            <span id="downed-banner-text">🩸 TU ES À TERRE ! Ne bouge pas — Conversion en Chasseur dans 02:00</span>
-            <button onclick="requestDownedHelp()" class="px-3 py-1 rounded-xl bg-amber-500 hover:bg-amber-400 text-obsidian text-[11px] font-extrabold shadow-md transition active:scale-95">
-                <span id="t-btn-ask-help">🆘 Demander de l'aide (Tout le monde entend)</span>
+        <div id="downed-banner" class="hidden fixed top-[6.8rem] left-1/2 -translate-x-1/2 z-[565] w-[92%] max-w-xs p-2.5 rounded-2xl bg-red-950/95 border-2 border-red-500 text-center shadow-2xl space-y-2">
+            <div id="downed-banner-text" class="text-[11px] font-extrabold text-red-200">🩸 TU ES À TERRE ! Ne bouge pas — 02:00</div>
+            <button onclick="requestDownedHelp()" class="w-full py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-obsidian text-[11px] font-extrabold shadow transition">
+                <span id="t-btn-help">🆘 Demander de l'aide (Tout le monde entend)</span>
             </button>
         </div>
-        <div id="ping-alert-banner" class="hidden fixed top-36 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-emerald-600/95 border border-emerald-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
+        <div id="ping-alert-banner" class="hidden fixed top-24 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-emerald-600/95 border border-emerald-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
             <span id="t-ping-active">📡 PING RADAR ACTIF !</span>
         </div>
-        <div id="out-of-zone-banner" class="hidden fixed top-44 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-red-600/95 border border-red-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
+        <div id="out-of-zone-banner" class="hidden fixed top-32 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-red-600/95 border border-red-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
             <span id="t-out-of-zone">⚠️ HORS ZONE ! Reviens vite !</span>
         </div>
-        <div id="speed-warning-banner" class="hidden fixed top-52 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-amber-600/95 border border-amber-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
+        <div id="speed-warning-banner" class="hidden fixed top-40 left-1/2 -translate-x-1/2 z-[560] px-4 py-1.5 rounded-full bg-amber-600/95 border border-amber-300 text-white text-xs font-extrabold shadow-xl animate-pulse">
             <span id="speed-warning-text">VITESSE SUSPECTE !</span>
         </div>
 
@@ -787,25 +746,28 @@
                 <button onclick="toggleChatPanel()" class="p-3 rounded-2xl bg-tactical/95 hover:bg-panel border border-white/15 text-sky-400 shadow-xl backdrop-blur-md">
                     <i data-lucide="message-square" class="w-5 h-5"></i>
                 </button>
+                <button onclick="enterPocketMode()" title="Mode Poche" class="p-3 rounded-2xl bg-tactical/95 hover:bg-panel border border-white/15 text-emerald-400 shadow-xl backdrop-blur-md">
+                    <i data-lucide="moon" class="w-5 h-5"></i>
+                </button>
             </div>
 
-            <div class="flex items-center gap-2 pointer-events-auto">
-                <button id="btn-action-revive" onclick="reviveNearbyTeammate()" class="hidden px-4 py-3 rounded-2xl bg-gradient-to-r from-sky-600 to-cyan-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-1.5">
+            <div class="flex items-center gap-1.5 pointer-events-auto">
+                <button id="btn-action-revive" onclick="reviveNearbyTeammate()" class="hidden px-3.5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-obsidian font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-1.5">
                     <i data-lucide="heart-pulse" class="w-4 h-4"></i>
                     <span id="t-btn-revive">Réanimer</span>
                 </button>
-                <button id="btn-action-capture" onclick="openCaptureModal()" class="px-5 py-3 rounded-2xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2">
+                <button id="btn-action-capture" onclick="openCaptureModal()" class="px-4 py-3 rounded-2xl bg-gradient-to-r from-red-600 to-rose-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2">
                     <i data-lucide="lock-keyhole" class="w-4 h-4"></i>
                     <span id="t-btn-capture">Capturer</span>
                 </button>
-                <button id="btn-action-mycode" onclick="openMyCodeModal()" class="hidden px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2">
+                <button id="btn-action-mycode" onclick="openMyCodeModal()" class="hidden px-4 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-green-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-xl flex items-center gap-2">
                     <i data-lucide="shield-check" class="w-4 h-4"></i>
                     <span id="t-btn-mycode">Mon Code</span>
                 </button>
             </div>
         </div>
 
-        <!-- Zone & Settings Panel -->
+        <!-- Map & Options Panel (No zone editing in-game) -->
         <div id="zone-settings-panel" class="hidden fixed bottom-20 left-3 z-[570] w-72 max-w-[90vw] bg-tactical/95 border border-white/15 rounded-3xl p-4 shadow-2xl backdrop-blur-md space-y-3">
             <div class="flex items-center justify-between">
                 <span id="t-panel-zone-map" class="text-xs font-extrabold uppercase tracking-wider text-amber-400">Carte & Options</span>
@@ -820,16 +782,11 @@
 
             <div class="grid grid-cols-2 gap-1.5">
                 <button onclick="toggleTransport('bikes')" class="py-1.5 px-2 rounded-xl border border-white/10 bg-panel text-[10px] font-bold flex items-center justify-between">
-                    <span id="t-map-bikes">🚲 Vélos</span><span id="map-bikes-status" class="text-red-400">NON</span>
+                    <span>🚲 <span id="t-map-bikes">Vélos</span></span><span id="map-bikes-status" class="text-red-400">NON</span>
                 </button>
                 <button onclick="toggleTransport('vehicles')" class="py-1.5 px-2 rounded-xl border border-white/10 bg-panel text-[10px] font-bold flex items-center justify-between">
-                    <span id="t-map-auto">🚗 Auto</span><span id="map-vehicles-status" class="text-red-400">NON</span>
+                    <span>🚗 <span id="t-map-auto">Auto</span></span><span id="map-vehicles-status" class="text-red-400">NON</span>
                 </button>
-            </div>
-
-            <div id="demo-tools-box" class="hidden pt-2 border-t border-white/10 flex gap-1.5">
-                <button id="t-demo-step" onclick="simulateGpsStep()" class="flex-1 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-bold">Simuler pas GPS</button>
-                <button id="t-demo-ping" onclick="triggerRadarPing()" class="flex-1 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-bold">Ping Radar</button>
             </div>
 
             <div id="demo-tools-box" class="hidden pt-2 border-t border-white/10 flex gap-1.5">
@@ -840,7 +797,7 @@
             <div class="pt-2 border-t border-white/10 flex flex-col gap-1.5">
                 <button id="btn-owner-restart" onclick="performGameRestart(true)" class="w-full py-2 rounded-xl bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-extrabold"><span id="t-btn-restart">Recommencer (Owner)</span></button>
                 <button onclick="returnToLobby()" class="w-full py-2 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-extrabold"><span id="t-btn-return-lobby">Retour au Lobby</span></button>
-                <button onclick="openLeaveModal()" class="w-full py-2 rounded-xl bg-red-600/80 hover:bg-red-500 text-white text-xs font-extrabold"><span id="t-btn-leave">Quitter la partie</span></button>
+                <button onclick="openLeaveModal()" class="w-full py-2 rounded-xl bg-red-600/90 hover:bg-red-500 text-white text-xs font-extrabold"><span id="t-btn-leave">Quitter la partie</span></button>
             </div>
         </div>
 
@@ -863,6 +820,39 @@
                 <button type="submit" class="px-3 py-2 rounded-xl bg-sky-600 text-white font-bold text-xs">OK</button>
             </form>
         </div>
+
+        <!-- ==================== POCKET MODE OVERLAY (100% BLACK OLED) ==================== -->
+        <div id="pocket-mode-overlay" class="hidden fixed inset-0 z-[9999] bg-black flex flex-col items-center justify-between py-12 px-6 select-none touch-none">
+            <div class="text-center space-y-6 my-auto">
+                <div class="text-[11px] font-mono font-bold uppercase tracking-[0.25em] text-zinc-600" id="pocket-title">MODE POCHE ACTIF</div>
+
+                <!-- Minimal Timer -->
+                <div id="pocket-timer" class="text-6xl font-mono font-extrabold text-zinc-200 tracking-wider">30:00</div>
+
+                <!-- Minimal Players Remaining -->
+                <div class="inline-flex items-center gap-4 px-5 py-2.5 rounded-2xl border border-zinc-800 bg-zinc-950/80 text-sm font-mono font-bold">
+                    <span class="text-red-500/80">💀 <span id="pocket-hunters-count">1</span></span>
+                    <span class="text-zinc-800">|</span>
+                    <span class="text-emerald-500/80">🏃 <span id="pocket-runners-count">0</span></span>
+                </div>
+
+                <!-- Minimal GPS Signal Status -->
+                <div class="flex items-center justify-center gap-2 text-xs font-mono font-bold text-zinc-500">
+                    <span id="pocket-gps-dot" class="w-2.5 h-2.5 rounded-full bg-emerald-500/80"></span>
+                    <span id="pocket-gps-status">GPS OK</span>
+                </div>
+            </div>
+
+            <!-- Slide to Unlock -->
+            <div class="w-full max-w-xs">
+                <div id="pocket-slider-track" class="relative h-14 rounded-full bg-zinc-950 border border-zinc-800 flex items-center justify-center overflow-hidden">
+                    <span id="pocket-slide-label" class="text-xs font-bold uppercase tracking-widest text-zinc-600 pointer-events-none">Glisser pour débloquer →</span>
+                    <div id="pocket-slider-thumb" class="absolute left-1 top-1 bottom-1 w-12 rounded-full bg-zinc-800 border border-zinc-600 flex items-center justify-center text-zinc-200 shadow-lg cursor-grab active:cursor-grabbing">
+                        <i data-lucide="chevron-right" class="w-5 h-5"></i>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- ==================== MODAL: RUNNER MY CODE ==================== -->
@@ -872,8 +862,8 @@
             <p id="t-mycode-desc" class="text-[11px] text-slate-400 mb-3">Donne ce code au chasseur seulement s'il te touche.</p>
             <div id="my-capture-pin-display" class="h-14 flex items-center justify-center text-3xl font-mono font-extrabold tracking-[0.35em] text-white bg-obsidian border border-white/15 rounded-2xl mb-3">----</div>
             <div class="flex gap-2">
-                <button id="t-mycode-new" onclick="regenerateCapturePin()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-amber-300">Nouveau</button>
-                <button id="t-mycode-close" onclick="closeMyCodeModal()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-xs font-extrabold text-white">Fermer</button>
+                <button onclick="regenerateCapturePin()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-amber-300"><span id="t-btn-new">Nouveau</span></button>
+                <button onclick="closeMyCodeModal()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-xs font-extrabold text-white"><span id="t-btn-close">Fermer</span></button>
             </div>
         </div>
     </div>
@@ -900,8 +890,8 @@
                 <button onclick="keypadBackspace()" class="py-3 rounded-xl bg-obsidian border border-white/10 font-bold text-xs text-slate-300">⌫</button>
             </div>
             <div class="flex gap-2">
-                <button id="t-capture-cancel" onclick="closeCaptureModal()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">Annuler</button>
-                <button id="t-capture-confirm" onclick="submitCapturePin()" class="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-extrabold text-white">Valider</button>
+                <button onclick="closeCaptureModal()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300"><span id="t-btn-cancel">Annuler</span></button>
+                <button onclick="submitCapturePin()" class="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-extrabold text-white"><span id="t-btn-confirm">Valider</span></button>
             </div>
         </div>
     </div>
@@ -912,10 +902,10 @@
             <div id="t-leave-title" class="text-sm font-extrabold text-white mb-2">Quitter la partie ?</div>
             <p id="t-leave-desc" class="text-xs text-slate-400 mb-4">Tu peux retourner au lobby ou quitter vers l'accueil.</p>
             <div class="flex flex-col gap-2">
-                <button id="t-leave-lobby" onclick="closeLeaveModal(); returnToLobby();" class="w-full py-2.5 rounded-xl bg-sky-600 text-xs font-extrabold text-white">Retour au Lobby</button>
+                <button onclick="closeLeaveModal(); returnToLobby();" class="w-full py-2.5 rounded-xl bg-sky-600 text-xs font-extrabold text-white"><span id="t-btn-leave-lobby">Retour au Lobby</span></button>
                 <div class="flex gap-2">
-                    <button id="t-leave-cancel" onclick="closeLeaveModal()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">Annuler</button>
-                    <button id="t-leave-confirm" onclick="confirmLeaveGame()" class="flex-1 py-2.5 rounded-xl bg-red-600 text-xs font-extrabold text-white">Quitter</button>
+                    <button onclick="closeLeaveModal()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300"><span id="t-btn-leave-cancel">Annuler</span></button>
+                    <button onclick="confirmLeaveGame()" class="flex-1 py-2.5 rounded-xl bg-red-600 text-xs font-extrabold text-white"><span id="t-btn-leave-confirm">Quitter</span></button>
                 </div>
             </div>
         </div>
@@ -924,15 +914,15 @@
     <!-- ==================== MODAL: ALL RUNNERS CAUGHT (20s CONFIRM) ==================== -->
     <div id="modal-all-caught" class="hidden fixed inset-0 z-[780] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
         <div class="w-full max-w-sm bg-tactical border border-red-500/50 rounded-3xl p-5 text-center shadow-2xl">
-            <div id="t-all-caught-title" class="text-xs font-bold uppercase tracking-wider text-red-400 mb-1">Tous les fugitifs capturés !</div>
+            <div id="t-allcaught-title" class="text-xs font-bold uppercase tracking-wider text-red-400 mb-1">Tous les fugitifs capturés !</div>
             <p id="all-caught-subtitle" class="text-[11px] text-slate-400 mb-2">Confirmation par un chasseur de départ dans :</p>
             <div id="all-caught-countdown" class="text-4xl font-mono font-extrabold text-amber-400 mb-3">20s</div>
 
             <div id="all-caught-host-controls" class="hidden space-y-3">
                 <div class="text-left bg-obsidian/80 border border-white/10 rounded-2xl p-2.5 max-h-40 overflow-y-auto space-y-1.5" id="all-caught-players-list"></div>
                 <div class="flex gap-2">
-                    <button id="t-all-caught-resume" onclick="resumeGameAfterFix()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white">Reprendre</button>
-                    <button id="t-all-caught-finish" onclick="confirmHuntersVictory(true)" class="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-extrabold text-white">Finir (Victoire)</button>
+                    <button onclick="resumeGameAfterFix()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white"><span id="t-btn-resume">Reprendre</span></button>
+                    <button onclick="confirmHuntersVictory(true)" class="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-extrabold text-white"><span id="t-btn-finish-win">Finir (Victoire)</span></button>
                 </div>
             </div>
 
@@ -949,57 +939,97 @@
             <div id="game-over-title" class="text-xl font-extrabold text-white mb-1">Fin de la partie</div>
             <p id="game-over-desc" class="text-xs text-slate-300 mb-5"></p>
             <div class="flex flex-col gap-2">
-                <button id="t-gameover-lobby" onclick="closeGameOverModal(); returnToLobby();" class="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white">Retour au Lobby</button>
-                <button id="t-gameover-home" onclick="closeGameOverModal(); confirmLeaveGame();" class="w-full py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">Accueil</button>
+                <button onclick="closeGameOverModal(); returnToLobby();" class="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white"><span id="t-btn-over-lobby">Retour au Lobby</span></button>
+                <button onclick="closeGameOverModal(); confirmLeaveGame();" class="w-full py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300"><span id="t-btn-over-home">Accueil</span></button>
             </div>
         </div>
     </div>
 
-    <!-- ==================== MODAL: CONFIRM LEAVE ==================== -->
-    <div id="modal-leave" class="hidden fixed inset-0 z-[760] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="w-full max-w-xs bg-tactical border border-white/15 rounded-3xl p-5 text-center shadow-2xl">
-            <div class="text-sm font-extrabold text-white mb-2">Quitter la partie ?</div>
-            <p class="text-xs text-slate-400 mb-4">Tu peux retourner au lobby ou quitter vers l'accueil.</p>
-            <div class="flex flex-col gap-2">
-                <button onclick="closeLeaveModal(); returnToLobby();" class="w-full py-2.5 rounded-xl bg-sky-600 text-xs font-extrabold text-white">Retour au Lobby</button>
-                <div class="flex gap-2">
-                    <button onclick="closeLeaveModal()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">Annuler</button>
-                    <button onclick="confirmLeaveGame()" class="flex-1 py-2.5 rounded-xl bg-red-600 text-xs font-extrabold text-white">Quitter</button>
+    <!-- ==================== MODAL: HELP / GUIDE & COMMUNITY ==================== -->
+    <div id="modal-help" class="hidden fixed inset-0 z-[800] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target === this) closeHelpModal()">
+        <div class="w-full max-w-sm bg-tactical border border-white/15 rounded-3xl p-5 shadow-2xl max-h-[90dvh] overflow-y-auto space-y-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <div class="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-400 font-mono font-extrabold text-sm">?</div>
+                    <div>
+                        <div id="t-help-title" class="text-sm font-extrabold text-white">Guide rapide</div>
+                        <div id="t-help-subtitle" class="text-[10px] text-slate-400">MANHUNT OPS</div>
+                    </div>
+                </div>
+                <button onclick="closeHelpModal()" class="p-1.5 rounded-xl bg-obsidian/80 hover:bg-panel border border-white/10 text-slate-400 hover:text-white transition">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+
+            <!-- Quick Button Guide -->
+            <div class="bg-obsidian/80 border border-white/10 rounded-2xl p-3 space-y-2.5 text-xs">
+                <div class="flex items-start gap-2.5">
+                    <div class="w-7 h-7 shrink-0 rounded-lg bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-400">
+                        <i data-lucide="radar" class="w-3.5 h-3.5"></i>
+                    </div>
+                    <div>
+                        <div id="t-help-radar-lbl" class="font-bold text-slate-100">Radar</div>
+                        <div id="t-help-radar-desc" class="text-[11px] text-slate-400">Révèle les positions GPS à chaque ping périodique.</div>
+                    </div>
+                </div>
+                <div class="flex items-start gap-2.5">
+                    <div class="w-7 h-7 shrink-0 rounded-lg bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-400">
+                        <i data-lucide="moon" class="w-3.5 h-3.5"></i>
+                    </div>
+                    <div>
+                        <div id="t-help-pocket-lbl" class="font-bold text-slate-100">Mode Poche</div>
+                        <div id="t-help-pocket-desc" class="text-[11px] text-slate-400">Écran noir OLED pour économiser la batterie (glisser pour débloquer).</div>
+                    </div>
+                </div>
+                <div class="flex items-start gap-2.5">
+                    <div class="w-7 h-7 shrink-0 rounded-lg bg-red-500/15 border border-red-400/30 flex items-center justify-center text-red-400">
+                        <i data-lucide="lock-keyhole" class="w-3.5 h-3.5"></i>
+                    </div>
+                    <div>
+                        <div id="t-help-capture-lbl" class="font-bold text-slate-100">Capture / PIN</div>
+                        <div id="t-help-capture-desc" class="text-[11px] text-slate-400">Entre le code à 4 chiffres du fugitif touché pour confirmer.</div>
+                    </div>
+                </div>
+                <div class="flex items-start gap-2.5">
+                    <div class="w-7 h-7 shrink-0 rounded-lg bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-400">
+                        <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5"></i>
+                    </div>
+                    <div>
+                        <div id="t-help-zone-lbl" class="font-bold text-slate-100">Zone & Carte</div>
+                        <div id="t-help-zone-desc" class="text-[11px] text-slate-400">Change le thème de la carte (sombre, clair, satellite) et les options.</div>
+                    </div>
+                </div>
+                <div class="flex items-start gap-2.5">
+                    <div class="w-7 h-7 shrink-0 rounded-lg bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-400">
+                        <i data-lucide="message-square" class="w-3.5 h-3.5"></i>
+                    </div>
+                    <div>
+                        <div id="t-help-chat-lbl" class="font-bold text-slate-100">Chat d'équipe</div>
+                        <div id="t-help-chat-desc" class="text-[11px] text-slate-400">Discute en privé avec ton équipe ou avec toute la session.</div>
+                    </div>
                 </div>
             </div>
-        </div>
-    </div>
 
-    <!-- ==================== MODAL: ALL RUNNERS CAUGHT (20s CONFIRM) ==================== -->
-    <div id="modal-all-caught" class="hidden fixed inset-0 z-[780] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-        <div class="w-full max-w-sm bg-tactical border border-red-500/50 rounded-3xl p-5 text-center shadow-2xl">
-            <div class="text-xs font-bold uppercase tracking-wider text-red-400 mb-1">Tous les fugitifs capturés !</div>
-            <p id="all-caught-subtitle" class="text-[11px] text-slate-400 mb-2">Confirmation par un chasseur de départ dans :</p>
-            <div id="all-caught-countdown" class="text-4xl font-mono font-extrabold text-amber-400 mb-3">20s</div>
-
-            <div id="all-caught-host-controls" class="hidden space-y-3">
-                <div class="text-left bg-obsidian/80 border border-white/10 rounded-2xl p-2.5 max-h-40 overflow-y-auto space-y-1.5" id="all-caught-players-list"></div>
-                <div class="flex gap-2">
-                    <button onclick="resumeGameAfterFix()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white">Reprendre</button>
-                    <button onclick="confirmHuntersVictory(true)" class="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-xs font-extrabold text-white">Finir (Victoire)</button>
-                </div>
+            <!-- Community & Support -->
+            <div class="space-y-2">
+                <div id="t-help-community-lbl" class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Communauté & Support</div>
+                <a href="https://discord.gg/72a8PT9fGj" target="_blank" rel="noopener noreferrer"
+                    class="w-full py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-lg transition">
+                    <i data-lucide="message-circle" class="w-4 h-4"></i>
+                    <span id="t-help-discord-btn">Rejoindre le Discord</span>
+                </a>
             </div>
 
-            <div id="all-caught-wait-msg" class="text-xs text-slate-300 font-semibold py-2">
-                En attente de la confirmation d'un chasseur de départ...
-            </div>
-        </div>
-    </div>
-
-    <!-- ==================== MODAL: GAME OVER / VICTORY ==================== -->
-    <div id="modal-game-over" class="hidden fixed inset-0 z-[790] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-        <div id="game-over-card" class="w-full max-w-xs bg-tactical border border-white/20 rounded-3xl p-6 text-center shadow-2xl">
-            <div id="game-over-icon" class="text-4xl mb-2">🏆</div>
-            <div id="game-over-title" class="text-xl font-extrabold text-white mb-1">Fin de la partie</div>
-            <p id="game-over-desc" class="text-xs text-slate-300 mb-5"></p>
-            <div class="flex flex-col gap-2">
-                <button onclick="closeGameOverModal(); returnToLobby();" class="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white">Retour au Lobby</button>
-                <button onclick="closeGameOverModal(); confirmLeaveGame();" class="w-full py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">Accueil</button>
+            <!-- Support the Project -->
+            <div class="pt-3 border-t border-white/10 space-y-2 text-center">
+                <a href="https://buymeacoffee.com/manhuntops" target="_blank" rel="noopener noreferrer"
+                    class="w-full py-2 px-3 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/30 text-amber-300 text-xs font-bold flex items-center justify-center gap-2 transition">
+                    <i data-lucide="coffee" class="w-4 h-4"></i>
+                    <span id="t-help-coffee-btn">Buy Me a Coffee</span>
+                </a>
+                <p id="t-help-coffee-note" class="text-[10px] text-slate-400 leading-relaxed">
+                    Le jeu est gratuit — une donation aide pour les futures mises à jour.
+                </p>
             </div>
         </div>
     </div>
@@ -1009,10 +1039,10 @@
         window.state = {
             lang: localStorage.getItem('manhunt_lang') || 'fr',
             userId: 'u_' + Math.random().toString(36).slice(2, 9),
+            joinedAt: Date.now(),
             pseudo: '',
             role: 'chasseur',
             initialRole: 'chasseur',
-            joinedAt: Date.now(),
             allCaughtTimer: null,
             allCaughtLeftSec: 0,
             roomCode: '',
@@ -1039,11 +1069,6 @@
             shrinkCountdownSec: 600,
             shrinkActive: false,
             shrinkMinRadius: 150,
-            gameStartTs: 0,
-            gameDurationSec: 1800,
-            prepDurationSec: 300,
-            prepDoneNotified: false,
-            gameEndedNotified: false,
             gameMode: 'classic',
             vipAssignMode: 'random',
             vipRevealDelaySec: 300,
@@ -1053,6 +1078,11 @@
             downedAnchorCoords: null,
             lastHelpAlertTs: 0,
             respawnUntil: 0,
+            gameStartTs: 0,
+            prepDurationSec: 300,
+            prepDoneNotified: false,
+            gameDurationSec: 1800,
+            gameEndedNotified: false,
             radarIntervalSec: 180,
             radarPingDurationSec: 15,
             huntersPingOnly: false,
@@ -1077,6 +1107,9 @@
             radarInterval: null,
             demoBotInterval: null,
             broadcastChannel: null,
+            pocketModeActive: false,
+            wakeLock: null,
+            lastGpsSuccessTs: 0,
         };
 
         // ==================== TRANSLATIONS ====================
@@ -1084,8 +1117,6 @@
             fr: {
                 subtitle: "Chasse à l'homme GPS tactique en temps réel",
                 pseudoLabel: "Ton Pseudo",
-                pseudoPlaceholder: "Ex: Phantom, Viper...",
-                joinCodePlaceholder: "CODE (ex: A7K9)",
                 roleLabel: "Choisis ton rôle",
                 hunter: "Chasseur",
                 hunterDesc: "Traque & capture",
@@ -1095,22 +1126,15 @@
                 join: "Rejoindre",
                 demo: "Mode Démo (Tester à l'intérieur)",
                 lobbyCode: "Code du Lobby",
-                qrHint: "Scannez pour rejoindre",
                 back: "Retour",
+                qrScan: "Scannez pour rejoindre",
                 gameMode: "Mode de jeu",
-                modeClassic: "Manhunt Classique",
-                modeVip: "Protection VIP",
                 vipAssign: "Désignation du VIP",
-                vipRandom: "Au hasard",
-                vipManual: "Par les Runners",
                 vipReveal: "Révélation du nom",
                 zoneConfig: "Zone de jeu",
-                zoneCircle: "Cercle",
-                zoneCity: "Ville entière",
                 circleHere: "Cercle ici",
                 myCity: "Ma ville",
                 radius: "Rayon",
-                cityPlaceholder: "Rechercher une ville...",
                 start: "Lancer la partie",
                 lobbyPlayers: "Joueurs dans le lobby",
                 transports: "Transports autorisés",
@@ -1127,32 +1151,19 @@
                 capture: "Capturer",
                 myCode: "Mon Code",
                 revive: "Réanimer",
+                helpBtn: "🆘 Demander de l'aide (Tout le monde entend)",
+                pingActive: "📡 PING RADAR ACTIF !",
+                outOfZone: "⚠️ HORS ZONE ! Reviens vite !",
                 panelZoneMap: "Carte & Options",
-                layerDark: "Sombre",
-                layerLight: "Clair",
-                layerSat: "Satellite",
-                mapBikes: "🚲 Vélos",
-                mapAuto: "🚗 Auto",
-                demoStep: "Simuler pas GPS",
-                demoPing: "Ping Radar",
+                mapBikes: "Vélos",
+                mapAuto: "Auto",
                 restart: "Recommencer (Owner)",
                 returnLobby: "Retour au Lobby",
                 leave: "Quitter la partie",
-                yes: "OUI",
-                no: "NON",
-                pingActive: "📡 PING RADAR ACTIF !",
-                outOfZone: "⚠️ HORS ZONE ! Reviens vite !",
-                askHelp: "🆘 Demander de l'aide (Tout le monde entend)",
-                chatTabTeam: "Équipe",
-                chatTabGlobal: "Tous (Session)",
-                chatPlaceholder: "Message...",
-                chatTitleGlobal: "Tchat de Session (Tous)",
-                chatTitleHunters: "Canal Chasseurs",
-                chatTitleRunners: "Canal Fugitifs",
                 mycodeTitle: "Ton code de capture",
                 mycodeDesc: "Donne ce code au chasseur seulement s'il te touche.",
-                mycodeNew: "Nouveau",
-                mycodeClose: "Fermer",
+                newBtn: "Nouveau",
+                closeBtn: "Fermer",
                 captureTitle: "Confirmer la capture",
                 captureDesc: "Entre le code à 4 chiffres du fugitif.",
                 cancel: "Annuler",
@@ -1161,17 +1172,31 @@
                 leaveDesc: "Tu peux retourner au lobby ou quitter vers l'accueil.",
                 leaveBtn: "Quitter",
                 allCaughtTitle: "Tous les fugitifs capturés !",
-                allCaughtSubtitle: "Confirmation par un chasseur de départ dans :",
-                allCaughtResume: "Reprendre",
-                allCaughtFinish: "Finir (Victoire)",
+                allCaughtSub: "Confirmation par un chasseur de départ dans :",
+                resume: "Reprendre",
+                finishWin: "Finir (Victoire)",
                 allCaughtWait: "En attente de la confirmation d'un chasseur de départ...",
                 home: "Accueil",
+                yes: "OUI",
+                no: "NON",
+                helpTitle: "Guide rapide",
+                helpRadarLbl: "Radar",
+                helpRadarDesc: "Révèle les positions GPS à chaque ping périodique.",
+                helpPocketLbl: "Mode Poche",
+                helpPocketDesc: "Écran noir OLED pour économiser la batterie (glisser pour débloquer).",
+                helpCaptureLbl: "Capture / PIN",
+                helpCaptureDesc: "Entre le code à 4 chiffres du fugitif touché pour confirmer.",
+                helpZoneLbl: "Zone & Carte",
+                helpZoneDesc: "Change le thème de la carte (sombre, clair, satellite) et les options.",
+                helpChatLbl: "Chat d'équipe",
+                helpChatDesc: "Discute en privé avec ton équipe ou avec toute la session.",
+                helpCommunityLbl: "Communauté & Support",
+                helpDiscordBtn: "Rejoindre le Discord",
+                helpCoffeeNote: "Le jeu est gratuit — une donation aide pour les futures mises à jour.",
             },
             en: {
                 subtitle: "Real-time tactical GPS manhunt game",
                 pseudoLabel: "Your Nickname",
-                pseudoPlaceholder: "Ex: Phantom, Viper...",
-                joinCodePlaceholder: "CODE (ex: A7K9)",
                 roleLabel: "Choose your role",
                 hunter: "Hunter",
                 hunterDesc: "Track & capture",
@@ -1181,22 +1206,15 @@
                 join: "Join",
                 demo: "Demo Mode (Test indoors)",
                 lobbyCode: "Lobby Code",
-                qrHint: "Scan to join",
                 back: "Back",
-                gameMode: "Game Mode",
-                modeClassic: "Classic Manhunt",
-                modeVip: "VIP Protection",
+                qrScan: "Scan to join",
+                gameMode: "Game mode",
                 vipAssign: "VIP Assignment",
-                vipRandom: "Random",
-                vipManual: "By Runners",
-                vipReveal: "Name reveal after",
+                vipReveal: "Name reveal",
                 zoneConfig: "Play Zone",
-                zoneCircle: "Circle",
-                zoneCity: "Whole city",
                 circleHere: "Circle here",
                 myCity: "My city",
                 radius: "Radius",
-                cityPlaceholder: "Search a city...",
                 start: "Start Game",
                 lobbyPlayers: "Players in lobby",
                 transports: "Allowed transports",
@@ -1205,7 +1223,7 @@
                 shrinkTitle: "Shrinking zone",
                 shrinkDelay: "Shrink starts after",
                 shrinkPct: "Shrink per step",
-                prepDuration: "Prep phase (Runners)",
+                prepDuration: "Preparation (Runners)",
                 gameDuration: "Game duration",
                 pingFreq: "Ping frequency",
                 huntersPingOnly: "Hunters on ping only",
@@ -1213,57 +1231,57 @@
                 capture: "Capture",
                 myCode: "My Code",
                 revive: "Revive",
+                helpBtn: "🆘 Call for help (Everyone hears)",
+                pingActive: "📡 RADAR PING ACTIVE!",
+                outOfZone: "⚠️ OUT OF ZONE! Go back!",
                 panelZoneMap: "Map & Options",
-                layerDark: "Dark",
-                layerLight: "Light",
-                layerSat: "Satellite",
-                mapBikes: "🚲 Bikes",
-                mapAuto: "🚗 Cars",
-                demoStep: "Simulate GPS step",
-                demoPing: "Radar Ping",
+                mapBikes: "Bikes",
+                mapAuto: "Cars",
                 restart: "Restart (Owner)",
                 returnLobby: "Back to Lobby",
                 leave: "Leave Game",
-                yes: "YES",
-                no: "NO",
-                pingActive: "📡 RADAR PING ACTIVE!",
-                outOfZone: "⚠️ OUT OF ZONE! Go back!",
-                askHelp: "🆘 Ask for help (Everyone hears)",
-                chatTabTeam: "Team",
-                chatTabGlobal: "All (Session)",
-                chatPlaceholder: "Message...",
-                chatTitleGlobal: "Session Chat (All)",
-                chatTitleHunters: "Hunters Channel",
-                chatTitleRunners: "Runners Channel",
                 mycodeTitle: "Your capture code",
-                mycodeDesc: "Only give this code to the hunter if they tag you.",
-                mycodeNew: "New",
-                mycodeClose: "Close",
+                mycodeDesc: "Only give this code to a hunter if they tag you.",
+                newBtn: "New",
+                closeBtn: "Close",
                 captureTitle: "Confirm capture",
                 captureDesc: "Enter the runner's 4-digit code.",
                 cancel: "Cancel",
                 confirm: "Confirm",
-                leaveTitle: "Leave the game?",
-                leaveDesc: "You can return to the lobby or exit to the home screen.",
+                leaveTitle: "Leave game?",
+                leaveDesc: "You can return to the lobby or go back home.",
                 leaveBtn: "Leave",
-                allCaughtTitle: "All runners caught!",
-                allCaughtSubtitle: "Confirmation by a starting hunter in:",
-                allCaughtResume: "Resume",
-                allCaughtFinish: "Finish (Victory)",
+                allCaughtTitle: "All runners captured!",
+                allCaughtSub: "Confirmation by a starting hunter in:",
+                resume: "Resume",
+                finishWin: "Finish (Victory)",
                 allCaughtWait: "Waiting for a starting hunter to confirm...",
                 home: "Home",
+                yes: "YES",
+                no: "NO",
+                helpTitle: "Quick Guide",
+                helpRadarLbl: "Radar",
+                helpRadarDesc: "Reveals GPS positions on each periodic ping.",
+                helpPocketLbl: "Pocket Mode",
+                helpPocketDesc: "Black OLED screen to save battery (slide to unlock).",
+                helpCaptureLbl: "Capture / PIN",
+                helpCaptureDesc: "Enter the tagged runner's 4-digit code to confirm.",
+                helpZoneLbl: "Zone & Map",
+                helpZoneDesc: "Switch map theme (dark, light, satellite) and options.",
+                helpChatLbl: "Team Chat",
+                helpChatDesc: "Chat privately with your team or with the whole session.",
+                helpCommunityLbl: "Community & Support",
+                helpDiscordBtn: "Join Discord",
+                helpCoffeeNote: "The game is free — a donation helps support future updates.",
             }
         };
 
         function applyLanguage() {
             const t = I18N[window.state.lang] || I18N.fr;
             const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
-            const setPh = (id, txt) => { const el = document.getElementById(id); if (el) el.placeholder = txt; };
             set('lang-toggle-label', window.state.lang.toUpperCase());
             set('t-home-subtitle', t.subtitle);
             set('t-pseudo-label', t.pseudoLabel);
-            setPh('input-pseudo', t.pseudoPlaceholder);
-            setPh('input-join-code', t.joinCodePlaceholder);
             set('t-role-label', t.roleLabel);
             set('t-role-hunter', t.hunter);
             set('t-role-hunter-desc', t.hunterDesc);
@@ -1273,22 +1291,15 @@
             set('t-btn-join', t.join);
             set('t-btn-demo', t.demo);
             set('t-lobby-code-lbl', t.lobbyCode);
-            set('t-qr-hint', t.qrHint);
             set('t-btn-back', t.back);
-            set('t-game-mode', t.gameMode);
-            set('t-mode-classic', t.modeClassic);
-            set('t-mode-vip', t.modeVip);
-            set('t-vip-assign', t.vipAssign);
-            set('t-vip-random', t.vipRandom);
-            set('t-vip-manual', t.vipManual);
-            set('t-vip-reveal', t.vipReveal);
+            set('t-qr-scan', t.qrScan);
+            set('t-game-mode-lbl', t.gameMode);
+            set('t-vip-assign-lbl', t.vipAssign);
+            set('t-vip-reveal-lbl', t.vipReveal);
             set('t-zone-config', t.zoneConfig);
-            set('lobby-zone-circle-btn', t.zoneCircle);
-            set('lobby-zone-city-btn', t.zoneCity);
             set('t-circle-here', t.circleHere);
             set('t-my-city', t.myCity);
-            set('t-radius', t.radius);
-            setPh('lobby-city-input', t.cityPlaceholder);
+            set('t-radius-lbl', t.radius);
             set('t-btn-start', t.start);
             set('t-lobby-players', t.lobbyPlayers);
             set('t-transports-title', t.transports);
@@ -1305,49 +1316,72 @@
             set('t-btn-capture', t.capture);
             set('t-btn-mycode', t.myCode);
             set('t-btn-revive', t.revive);
+            set('t-btn-help', t.helpBtn);
+            set('t-ping-active', t.pingActive);
+            set('t-out-of-zone', t.outOfZone);
             set('t-panel-zone-map', t.panelZoneMap);
-            set('layer-btn-dark', t.layerDark);
-            set('layer-btn-light', t.layerLight);
-            set('layer-btn-satellite', t.layerSat);
             set('t-map-bikes', t.mapBikes);
             set('t-map-auto', t.mapAuto);
-            set('t-demo-step', t.demoStep);
-            set('t-demo-ping', t.demoPing);
             set('t-btn-restart', t.restart);
             set('t-btn-return-lobby', t.returnLobby);
             set('t-btn-leave', t.leave);
-            set('t-ping-active', t.pingActive);
-            set('t-out-of-zone', t.outOfZone);
-            set('t-btn-ask-help', t.askHelp);
-            set('chat-tab-team', t.chatTabTeam);
-            set('chat-tab-global', t.chatTabGlobal);
-            setPh('chat-input', t.chatPlaceholder);
             set('t-mycode-title', t.mycodeTitle);
             set('t-mycode-desc', t.mycodeDesc);
-            set('t-mycode-new', t.mycodeNew);
-            set('t-mycode-close', t.mycodeClose);
+            set('t-btn-new', t.newBtn);
+            set('t-btn-close', t.closeBtn);
             set('t-capture-title', t.captureTitle);
             set('t-capture-desc', t.captureDesc);
-            set('t-capture-cancel', t.cancel);
-            set('t-capture-confirm', t.confirm);
+            set('t-btn-cancel', t.cancel);
+            set('t-btn-confirm', t.confirm);
             set('t-leave-title', t.leaveTitle);
             set('t-leave-desc', t.leaveDesc);
-            set('t-leave-lobby', t.returnLobby);
-            set('t-leave-cancel', t.cancel);
-            set('t-leave-confirm', t.leaveBtn);
-            set('t-all-caught-title', t.allCaughtTitle);
-            set('all-caught-subtitle', t.allCaughtSubtitle);
-            set('t-all-caught-resume', t.allCaughtResume);
-            set('t-all-caught-finish', t.allCaughtFinish);
+            set('t-btn-leave-lobby', t.returnLobby);
+            set('t-btn-leave-cancel', t.cancel);
+            set('t-btn-leave-confirm', t.leaveBtn);
+            set('t-allcaught-title', t.allCaughtTitle);
+            set('all-caught-subtitle', t.allCaughtSub);
+            set('t-btn-resume', t.resume);
+            set('t-btn-finish-win', t.finishWin);
             set('all-caught-wait-msg', t.allCaughtWait);
-            set('t-gameover-lobby', t.returnLobby);
-            set('t-gameover-home', t.home);
+            set('t-btn-over-lobby', t.returnLobby);
+            set('t-btn-over-home', t.home);
+            set('t-help-title', t.helpTitle);
+            set('t-help-radar-lbl', t.helpRadarLbl);
+            set('t-help-radar-desc', t.helpRadarDesc);
+            set('t-help-pocket-lbl', t.helpPocketLbl);
+            set('t-help-pocket-desc', t.helpPocketDesc);
+            set('t-help-capture-lbl', t.helpCaptureLbl);
+            set('t-help-capture-desc', t.helpCaptureDesc);
+            set('t-help-zone-lbl', t.helpZoneLbl);
+            set('t-help-zone-desc', t.helpZoneDesc);
+            set('t-help-chat-lbl', t.helpChatLbl);
+            set('t-help-chat-desc', t.helpChatDesc);
+            set('t-help-community-lbl', t.helpCommunityLbl);
+            set('t-help-discord-btn', t.helpDiscordBtn);
+            set('t-help-coffee-note', t.helpCoffeeNote);
+            const en = window.state.lang === 'en';
+            const setSel = (id, opts) => {
+                const s = document.getElementById(id);
+                if (!s) return;
+                opts.forEach((txt, i) => { if (s.options[i]) s.options[i].textContent = txt; });
+            };
+            setSel('lobby-game-mode', en ? ['Classic Manhunt', 'VIP Protection'] : ['Manhunt Classique', 'Protection VIP']);
+            setSel('lobby-vip-assign', en ? ['Random', 'By Runners'] : ['Au hasard', 'Par les Runners']);
+            set('lobby-zone-circle-btn', en ? 'Circle' : 'Cercle');
+            set('lobby-zone-city-btn', en ? 'Entire City' : 'Ville entière');
+            set('layer-btn-dark', en ? 'Dark' : 'Sombre');
+            set('layer-btn-light', en ? 'Light' : 'Clair');
+            set('layer-btn-satellite', 'Satellite');
+            set('chat-tab-team', en ? 'Team' : 'Équipe');
+            set('chat-tab-global', en ? 'All (Session)' : 'Tous (Session)');
+            const chatIn = document.getElementById('chat-input');
+            if (chatIn) chatIn.placeholder = en ? 'Message...' : 'Message...';
             if (typeof updateTransportUI === 'function') updateTransportUI();
             if (typeof updateShrinkUI === 'function') updateShrinkUI();
             if (typeof updateHuntersVisibilityUI === 'function') updateHuntersVisibilityUI();
             if (typeof renderLobbyPlayers === 'function') renderLobbyPlayers();
             if (typeof updateRoleUI === 'function') updateRoleUI();
-            if (typeof setChatChannel === 'function') setChatChannel(window.state.chatChannel || 'team');
+            if (typeof updatePocketGpsUI === 'function') updatePocketGpsUI();
         }
 
         function toggleLanguage() {
@@ -1401,6 +1435,93 @@
             return code;
         }
 
+        function handleIncomingEvent(data) {
+            if (!data) return;
+            if (data.type === 'chat') {
+                if (data.team && window.state.messages[data.team]) {
+                    const exists = data.msgId && window.state.messages[data.team].some(m => m.msgId === data.msgId);
+                    if (!exists) {
+                        window.state.messages[data.team].push({
+                            msgId: data.msgId || ('bc_' + Date.now()),
+                            pseudo: data.pseudo,
+                            role: data.role || data.team,
+                            text: data.text,
+                            ts: data.ts || Date.now()
+                        });
+                        window.state.messages[data.team].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+                        renderChatMessages();
+                    }
+                }
+            } else if (data.type === 'capture_confirmed') {
+                applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
+            } else if (data.type === 'player_downed') {
+                applyPlayerDownedEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo, data.downedUntil);
+            } else if (data.type === 'player_revived') {
+                applyPlayerRevivedEvent(data.runnerId, data.runnerPseudo, data.reviverPseudo, data.respawnUntil);
+            } else if (data.type === 'downed_help_request') {
+                playBeep(740, 0.2);
+                showToast(window.state.lang === 'en' ? `🆘 ${data.pseudo} is downed and calls for help!` : `🆘 ${data.pseudo} est à terre et demande de l'aide !`, 'amber');
+            } else if (data.type === 'speed_alert') {
+                showToast(`⚠️ ${data.pseudo} (${data.speed} km/h)!`, 'amber');
+                if (data.runnerId && window.state.players[data.runnerId]) {
+                    window.state.players[data.runnerId].speedExposedUntil = Date.now() + 60000;
+                    updateMapMarkers();
+                }
+            } else if (data.type === 'game_start') {
+                if (data.gameStartTs) window.state.gameStartTs = data.gameStartTs;
+                if (data.vipId) window.state.vipId = data.vipId;
+                window.state.lastShrinkStepApplied = 0;
+                window.state.prepDoneNotified = false;
+                if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
+                    enterGameScreen();
+                }
+            } else if (data.type === 'player_left') {
+                if (data.userId && data.userId !== window.state.userId) {
+                    const leftName = data.pseudo || window.state.players[data.userId]?.pseudo || (window.state.lang === 'en' ? 'A player' : 'Un joueur');
+                    const wasOwner = !!data.wasHost;
+                    delete window.state.players[data.userId];
+                    updateMapMarkers();
+                    updateTeamCountersUI();
+                    showToast(window.state.lang === 'en' ? `👋 ${leftName} left the game.` : `👋 ${leftName} a quitté la partie.`, 'slate');
+                    if (wasOwner && findNextOwner() === window.state.userId && !window.state.isHost) {
+                        window.state.isHost = true;
+                        updateHostUI();
+                        showToast(window.state.lang === 'en' ? '👑 You are now the lobby Owner!' : '👑 Tu es maintenant le nouvel Owner !', 'amber');
+                    }
+                }
+            } else if (data.type === 'player_kicked') {
+                if (data.targetId === window.state.userId) {
+                    confirmLeaveGame(true);
+                    showToast(window.state.lang === 'en' ? '🚫 You were kicked by the Owner.' : "🚫 Tu as été expulsé du lobby par l'Owner.", 'red');
+                } else if (data.targetId && window.state.players[data.targetId]) {
+                    const nm = data.targetPseudo || window.state.players[data.targetId].pseudo;
+                    delete window.state.players[data.targetId];
+                    renderLobbyPlayers();
+                    updateTeamCountersUI();
+                    showToast(window.state.lang === 'en' ? `🚫 ${nm} was kicked.` : `🚫 ${nm} a été expulsé.`, 'slate');
+                }
+            } else if (data.type === 'player_returned_lobby') {
+                if (data.userId !== window.state.userId) {
+                    showToast(window.state.lang === 'en' ? `↩️ ${data.pseudo || 'A player'} returned to the lobby.` : `↩️ ${data.pseudo || 'Un joueur'} est retourné au lobby.`, 'slate');
+                }
+            } else if (data.type === 'all_runners_caught') {
+                openAllCaughtModal();
+            } else if (data.type === 'restore_runner') {
+                if (window.state.players[data.runnerId]) window.state.players[data.runnerId].role = 'fugitif';
+                if (data.runnerId === window.state.userId) { window.state.role = 'fugitif'; updateRoleUI(); }
+                updateMapMarkers();
+                renderAllCaughtPlayersList();
+            } else if (data.type === 'resume_game_fix') {
+                closeAllCaughtModal();
+                showToast(window.state.lang === 'en' ? 'Game resumed!' : 'La partie continue !', 'green');
+            } else if (data.type === 'game_over') {
+                closeAllCaughtModal();
+                showGameOverModal(data.winner);
+            } else if (data.type === 'game_restart') {
+                performGameRestart(false);
+            }
+        }
+
         function initBroadcastChannel() {
             if (typeof BroadcastChannel === 'undefined') return;
             try {
@@ -1408,71 +1529,9 @@
                 window.state.broadcastChannel.onmessage = (ev) => {
                     const data = ev.data;
                     if (!data || data.roomCode !== window.state.roomCode) return;
-                    if (data.type === 'chat') {
-                        if (data.team && window.state.messages[data.team]) {
-                            const exists = data.msgId && window.state.messages[data.team].some(m => m.msgId === data.msgId);
-                            if (!exists) {
-                                window.state.messages[data.team].push({
-                                    msgId: data.msgId || ('bc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
-                                    pseudo: data.pseudo,
-                                    role: data.role || data.team,
-                                    text: data.text,
-                                    ts: data.ts || Date.now()
-                                });
-                                window.state.messages[data.team].sort((a, b) => (a.ts || 0) - (b.ts || 0));
-                                renderChatMessages();
-                            }
-                        }
-                    } else if (data.type === 'capture_confirmed') {
-                        applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
-                    } else if (data.type === 'player_downed') {
-                        applyPlayerDownedEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo, data.downedUntil);
-                    } else if (data.type === 'player_revived') {
-                        applyPlayerRevivedEvent(data.runnerId, data.runnerPseudo, data.reviverPseudo, data.respawnUntil);
-                    } else if (data.type === 'downed_help_request') {
-                        playBeep(740, 0.2);
-                        showToast(`🆘 ${data.pseudo} est à terre et demande de l'aide !`, 'amber');
-                    } else if (data.type === 'speed_alert') {
-                        showToast(`⚠️ ${data.pseudo} a dépassé la limite (${data.speed} km/h) !`, 'amber');
-                        if (data.runnerId && window.state.players[data.runnerId]) {
-                            window.state.players[data.runnerId].speedExposedUntil = Date.now() + 60000;
-                            updateMapMarkers();
-                        }
-                    } else if (data.type === 'game_start') {
-                        if (data.gameStartTs) window.state.gameStartTs = data.gameStartTs;
-                        window.state.lastShrinkStepApplied = 0;
-                        window.state.prepDoneNotified = false;
-                        if (!document.getElementById('screen-lobby').classList.contains('hidden')) {
-                            enterGameScreen();
-                        }
-                    } else if (data.type === 'player_left') {
-                        handlePlayerLeftEvent(data.userId, data.pseudo, data.wasHost);
-                    } else if (data.type === 'player_kicked') {
-                        handlePlayerKickedEvent(data.userId, data.pseudo);
-                    } else if (data.type === 'player_returned_lobby') {
-                        if (data.userId !== window.state.userId) {
-                            showToast(`↩️ ${data.pseudo || 'Un joueur'} est retourné au lobby.`, 'slate');
-                        }
-                    } else if (data.type === 'all_runners_caught') {
-                        openAllCaughtModal();
-                    } else if (data.type === 'restore_runner') {
-                        if (window.state.players[data.runnerId]) window.state.players[data.runnerId].role = 'fugitif';
-                        if (data.runnerId === window.state.userId) { window.state.role = 'fugitif'; updateRoleUI(); }
-                        updateMapMarkers();
-                        renderAllCaughtPlayersList();
-                    } else if (data.type === 'resume_game_fix') {
-                        closeAllCaughtModal();
-                        showToast("La partie continue ! Des fugitifs ont été remis en jeu.", 'green');
-                    } else if (data.type === 'game_over') {
-                        closeAllCaughtModal();
-                        showGameOverModal(data.winner);
-                    } else if (data.type === 'game_restart') {
-                        performGameRestart(false);
-                    }
+                    handleIncomingEvent(data);
                 };
-            } catch (e) {
-                console.warn('BroadcastChannel unavailable:', e);
-            }
+            } catch (e) {}
         }
 
         function broadcastLocalEvent(payload) {
@@ -1480,12 +1539,28 @@
                 window.state.broadcastChannel.postMessage({ ...payload, roomCode: window.state.roomCode });
             }
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                if (payload.type === 'chat') {
-                    window.firebaseSync.sendChat(payload);
-                } else {
-                    window.firebaseSync.sendEvent(payload);
-                }
+                if (payload.type === 'chat') window.firebaseSync.sendChat(payload);
+                else window.firebaseSync.sendEvent(payload);
             }
+        }
+
+        function findNextOwner() {
+            const entries = Object.entries(window.state.players || {}).filter(([, p]) => !p.isBot);
+            if (!entries.length) return '';
+            entries.sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+            return entries[0][0];
+        }
+
+        function updateHostUI() {
+            const hostSettings = document.getElementById('lobby-host-settings');
+            const startBtn = document.getElementById('btn-lobby-start');
+            const waitMsg = document.getElementById('lobby-wait-host');
+            const restartBtn = document.getElementById('btn-owner-restart');
+            if (hostSettings) hostSettings.classList.toggle('hidden', !window.state.isHost);
+            if (startBtn) startBtn.classList.toggle('hidden', !window.state.isHost);
+            if (waitMsg) waitMsg.classList.toggle('hidden', window.state.isHost);
+            if (restartBtn) restartBtn.classList.toggle('hidden', !window.state.isHost);
+            renderLobbyPlayers();
         }
 
         function readPseudoOrFallback() {
@@ -1517,6 +1592,21 @@
             }
         }
 
+        function kickPlayer(targetId) {
+            if (!window.state.isHost || !targetId || targetId === window.state.userId) return;
+            const target = window.state.players[targetId];
+            if (!target) return;
+            const name = target.pseudo || 'Joueur';
+            delete window.state.players[targetId];
+            renderLobbyPlayers();
+            updateTeamCountersUI();
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.markSpecificPlayerLeft(targetId);
+            }
+            broadcastLocalEvent({ type: 'player_kicked', targetId, targetPseudo: name });
+            showToast(window.state.lang === 'en' ? `🚫 ${name} kicked from lobby.` : `🚫 ${name} a été expulsé du lobby.`, 'amber');
+        }
+
         function renderLobbyPlayers() {
             const listEl = document.getElementById('lobby-players-list');
             const countEl = document.getElementById('lobby-player-count');
@@ -1531,44 +1621,22 @@
                     ? `<span class="text-[10px] font-bold text-red-400 bg-red-500/15 border border-red-500/30 px-2 py-0.5 rounded-full">${t.hunter}</span>`
                     : `<span class="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full">${t.runner}</span>`;
                 const kickBtn = (window.state.isHost && id !== window.state.userId)
-                    ? `<button onclick="kickPlayerFromLobby('${id}')" title="Expulser" class="px-1.5 py-0.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 border border-red-500/30 text-red-400 text-[10px] font-bold transition">Kick</button>`
+                    ? `<button onclick="kickPlayer('${id}')" class="ml-1.5 px-2 py-0.5 rounded-lg bg-red-600/20 hover:bg-red-600/40 border border-red-500/40 text-red-300 text-[10px] font-bold">Kick</button>`
                     : '';
-                return `<div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white truncate mr-2">${p.pseudo}${id === window.state.userId ? youLabel : ''}</span><div class="flex items-center gap-1.5 shrink-0">${badge}${kickBtn}</div></div>`;
+                return `<div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white truncate">${p.pseudo}${id === window.state.userId ? youLabel : ''}</span><div class="flex items-center shrink-0">${badge}${kickBtn}</div></div>`;
             }).join('');
         }
 
-        function kickPlayerFromLobby(targetId) {
-            if (!window.state.isHost || !targetId || targetId === window.state.userId) return;
-            const target = window.state.players[targetId];
-            if (!target) return;
-            const targetPseudo = target.pseudo || 'Joueur';
-            delete window.state.players[targetId];
-            renderLobbyPlayers();
-            updateMapMarkers();
-            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.kickPlayer(targetId);
-            }
-            broadcastLocalEvent({ type: 'player_kicked', userId: targetId, pseudo: targetPseudo });
-            showToast(`🚫 ${targetPseudo} a été expulsé du lobby.`, 'amber');
-        }
-
-        function handlePlayerKickedEvent(userId, pseudo) {
-            if (userId && window.state.players[userId]) {
-                delete window.state.players[userId];
-                renderLobbyPlayers();
-                updateMapMarkers();
-            }
-            if (userId === window.state.userId) {
-                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                    window.firebaseSync.leaveRoom();
-                }
-                window.state.roomCode = '';
-                clearInterval(window.state.radarInterval);
-                clearInterval(window.state.demoBotInterval);
-                leaveToHome();
-                showToast("🚫 Tu as été expulsé du lobby par l'Owner.", 'red');
-            } else {
-                showToast(`🚫 ${pseudo || 'Un joueur'} a été expulsé par l'Owner.`, 'slate');
+        function updateGameModeSettings() {
+            const modeEl = document.getElementById('lobby-game-mode');
+            const assignEl = document.getElementById('lobby-vip-assign');
+            const revealEl = document.getElementById('lobby-vip-reveal-delay');
+            if (modeEl) window.state.gameMode = modeEl.value || 'classic';
+            if (assignEl) window.state.vipAssignMode = assignEl.value || 'random';
+            if (revealEl) window.state.vipRevealDelaySec = parseInt(revealEl.value, 10) || 300;
+            document.getElementById('lobby-vip-options')?.classList.toggle('hidden', window.state.gameMode !== 'vip');
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
             }
         }
 
@@ -1581,23 +1649,21 @@
             window.state.initialZoneRadius = window.state.zoneRadius || 800;
             window.state.vipRevealed = false;
             if (window.state.gameMode === 'vip' && !window.state.vipId) {
-                const runners = Object.entries(window.state.players).filter(([_, p]) => p.role === 'fugitif').map(([id]) => id);
-                if (runners.length > 0) {
-                    window.state.vipId = runners[Math.floor(Math.random() * runners.length)];
-                }
+                const runners = Object.entries(window.state.players).filter(([, p]) => p.role === 'fugitif').map(([id]) => id);
+                if (runners.length > 0) window.state.vipId = runners[Math.floor(Math.random() * runners.length)];
             }
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig('playing');
             }
-            broadcastLocalEvent({ type: 'game_start', gameStartTs: window.state.gameStartTs });
+            broadcastLocalEvent({ type: 'game_start', gameStartTs: window.state.gameStartTs, vipId: window.state.vipId });
             enterGameScreen();
         }
 
         function createLobby() {
             readPseudoOrFallback();
-            window.state.joinedAt = Date.now();
             window.state.isDemoMode = false;
             window.state.isHost = true;
+            window.state.joinedAt = Date.now();
             window.state.roomCode = generateRoomCode();
             showLobbyScreen();
         }
@@ -1605,13 +1671,13 @@
         function joinLobbyByCode() {
             const code = document.getElementById('input-join-code').value.trim().toUpperCase();
             if (code.length < 4) {
-                showToast('Entre un code à 4 caractères.', 'amber');
+                showToast(window.state.lang === 'en' ? 'Enter a 4-character code.' : 'Entre un code à 4 caractères.', 'amber');
                 return;
             }
             readPseudoOrFallback();
-            window.state.joinedAt = Date.now();
             window.state.isDemoMode = false;
             window.state.isHost = false;
+            window.state.joinedAt = Date.now();
             window.state.roomCode = code;
             showLobbyScreen();
         }
@@ -1622,14 +1688,14 @@
             window.state.isHost = true;
             window.state.roomCode = 'DEMO';
             window.state.gameStartTs = Date.now();
-            window.state.prepDoneNotified = false;
+            window.state.prepDurationSec = 0;
             window.state.players = {
-                [window.state.userId]: { pseudo: window.state.pseudo, role: window.state.role, lat: 45.534, lng: -73.208, pin: window.state.myCapturePin },
+                [window.state.userId]: { pseudo: window.state.pseudo, role: window.state.role, lat: 45.534, lng: -73.208, pin: window.state.myCapturePin, joinedAt: Date.now() },
                 'bot_ghost': { pseudo: 'Ghost', role: 'fugitif', lat: 45.5365, lng: -73.204, isBot: true, pin: '4829' },
                 'bot_nova': { pseudo: 'Nova', role: 'fugitif', lat: 45.531, lng: -73.212, isBot: true, pin: '7314' },
             };
             enterGameScreen();
-            showToast('Mode Démo activé ! Codes démo : Ghost (4829), Nova (7314)', 'amber');
+            showToast(window.state.lang === 'en' ? 'Demo mode! Codes: Ghost (4829), Nova (7314)' : 'Mode Démo ! Codes : Ghost (4829), Nova (7314)', 'amber');
         }
 
         function showLobbyScreen() {
@@ -1649,14 +1715,7 @@
                 }
             };
             selectRole(window.state.role);
-            renderLobbyPlayers();
-
-            const hostSettings = document.getElementById('lobby-host-settings');
-            const startBtn = document.getElementById('btn-lobby-start');
-            const waitMsg = document.getElementById('lobby-wait-host');
-            if (hostSettings) hostSettings.classList.toggle('hidden', !window.state.isHost);
-            if (startBtn) startBtn.classList.toggle('hidden', !window.state.isHost);
-            if (waitMsg) waitMsg.classList.toggle('hidden', window.state.isHost);
+            updateHostUI();
 
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.joinRoom(window.state.roomCode);
@@ -1680,7 +1739,7 @@
             document.getElementById('screen-home').classList.remove('hidden');
         }
 
-        // ==================== TRANSPORT, SHRINK, MODE & TIMERS ====================
+        // ==================== TRANSPORT RULES ====================
         function toggleTransport(type) {
             if (type === 'bikes') window.state.allowBikes = !window.state.allowBikes;
             if (type === 'vehicles') window.state.allowVehicles = !window.state.allowVehicles;
@@ -1709,6 +1768,7 @@
             if (vehBadge) vehBadge.className = window.state.allowVehicles ? 'text-emerald-400' : 'text-slate-600 line-through';
         }
 
+        // ==================== SHRINKING ZONE & SETTINGS ====================
         function toggleShrinkZone() {
             window.state.shrinkEnabled = !window.state.shrinkEnabled;
             updateShrinkUI();
@@ -1724,10 +1784,19 @@
                 window.state.shrinkDelaySec = parseInt(delayEl.value, 10) || 600;
                 window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
             }
-            if (pctEl) {
-                window.state.shrinkPercent = parseInt(pctEl.value, 10) || 10;
-            }
+            if (pctEl) window.state.shrinkPercent = parseInt(pctEl.value, 10) || 10;
             updateShrinkUI();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+        }
+
+        function updatePrepDurationSettings() {
+            const prepEl = document.getElementById('lobby-prep-duration');
+            if (prepEl) {
+                const v = parseInt(prepEl.value, 10);
+                window.state.prepDurationSec = isNaN(v) ? 300 : v;
+            }
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig();
             }
@@ -1746,33 +1815,7 @@
 
         function updateGameDurationSettings() {
             const durEl = document.getElementById('lobby-game-duration');
-            if (durEl) {
-                window.state.gameDurationSec = parseInt(durEl.value, 10) || 1800;
-            }
-            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncRoomConfig();
-            }
-        }
-
-        function updatePrepDurationSettings() {
-            const prepEl = document.getElementById('lobby-prep-duration');
-            if (prepEl) {
-                window.state.prepDurationSec = parseInt(prepEl.value, 10);
-                if (isNaN(window.state.prepDurationSec)) window.state.prepDurationSec = 300;
-            }
-            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncRoomConfig();
-            }
-        }
-
-        function updateGameModeSettings() {
-            const modeEl = document.getElementById('lobby-game-mode');
-            const assignEl = document.getElementById('lobby-vip-assign');
-            const revealEl = document.getElementById('lobby-vip-reveal-delay');
-            if (modeEl) window.state.gameMode = modeEl.value || 'classic';
-            if (assignEl) window.state.vipAssignMode = assignEl.value || 'random';
-            if (revealEl) window.state.vipRevealDelaySec = parseInt(revealEl.value, 10) || 300;
-            document.getElementById('lobby-vip-options')?.classList.toggle('hidden', window.state.gameMode !== 'vip');
+            if (durEl) window.state.gameDurationSec = parseInt(durEl.value, 10) || 1800;
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig();
             }
@@ -1809,18 +1852,6 @@
             if (hudBox) hudBox.classList.toggle('hidden', !window.state.shrinkEnabled);
         }
 
-        function updateTeamCountersUI() {
-            const hEl = document.getElementById('hud-hunters-count');
-            const rEl = document.getElementById('hud-runners-count');
-            if (!hEl && !rEl) return;
-            const players = Object.values(window.state.players || {});
-            const hunters = players.filter(p => p.role === 'chasseur').length;
-            const runners = players.filter(p => p.role === 'fugitif').length;
-            const hideHunters = window.state.role === 'fugitif' && window.state.huntersPingOnly && window.state.pingActiveSec <= 0;
-            if (hEl) hEl.textContent = hideHunters ? '?' : hunters;
-            if (rEl) rEl.textContent = runners;
-        }
-
         function triggerZoneShrinkStep() {
             if (window.state.zoneMode === 'city') {
                 window.state.zoneMode = 'circle';
@@ -1834,18 +1865,14 @@
             const nextRadius = Math.max(maxShrinkFloor, Math.round(window.state.zoneRadius * factor));
             if (nextRadius < window.state.zoneRadius) {
                 window.state.zoneRadius = nextRadius;
-                const lobbySlider = document.getElementById('lobby-radius-slider');
-                const mapSlider = document.getElementById('map-radius-slider');
-                const lobbyLbl = document.getElementById('lobby-radius-label');
-                const mapLbl = document.getElementById('map-radius-label');
-                if (lobbySlider) lobbySlider.value = nextRadius;
-                if (mapSlider) mapSlider.value = nextRadius;
-                if (lobbyLbl) lobbyLbl.textContent = `${nextRadius} m`;
-                if (mapLbl) mapLbl.textContent = `${nextRadius} m`;
+                const lSld = document.getElementById('lobby-radius-slider');
+                const lLbl = document.getElementById('lobby-radius-label');
+                if (lSld) lSld.value = nextRadius;
+                if (lLbl) lLbl.textContent = `${nextRadius} m`;
                 drawActiveZone(false);
                 checkPlayerZoneStatus();
                 playBeep(520, 0.22);
-                showToast(`📉 La zone rétrécit ! Nouveau rayon : ${nextRadius} m`, 'amber');
+                showToast(window.state.lang === 'en' ? `📉 Zone shrinking! New radius: ${nextRadius} m` : `📉 La zone rétrécit ! Nouveau rayon : ${nextRadius} m`, 'amber');
                 if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                     window.firebaseSync.syncRoomConfig();
                 }
@@ -1858,8 +1885,6 @@
             const isCircle = mode === 'circle';
             document.getElementById('lobby-circle-controls')?.classList.toggle('hidden', !isCircle);
             document.getElementById('lobby-city-controls')?.classList.toggle('hidden', isCircle);
-            document.getElementById('map-circle-controls')?.classList.toggle('hidden', !isCircle);
-            document.getElementById('map-city-controls')?.classList.toggle('hidden', isCircle);
             drawActiveZone(false);
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig();
@@ -1870,13 +1895,9 @@
             window.state.zoneRadius = parseInt(val, 10);
             window.state.initialZoneRadius = window.state.zoneRadius;
             const lLbl = document.getElementById('lobby-radius-label');
-            const mLbl = document.getElementById('map-radius-label');
             const lSld = document.getElementById('lobby-radius-slider');
-            const mSld = document.getElementById('map-radius-slider');
             if (lLbl) lLbl.textContent = `${window.state.zoneRadius} m`;
-            if (mLbl) mLbl.textContent = `${window.state.zoneRadius} m`;
             if (lSld) lSld.value = window.state.zoneRadius;
-            if (mSld) mSld.value = window.state.zoneRadius;
             drawActiveZone(false);
             if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.syncRoomConfig();
@@ -1888,9 +1909,7 @@
             const box = document.getElementById(`${source}-city-suggestions`);
             if (!box) return;
             clearTimeout(autocompleteTimer);
-            const cleanQ = normalizeText(query);
-            if (cleanQ.length < 2) { box.classList.add('hidden'); return; }
-
+            if (normalizeText(query).length < 2) { box.classList.add('hidden'); return; }
             autocompleteTimer = setTimeout(async () => {
                 try {
                     const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&addressdetails=1&q=${encodeURIComponent(query)}`);
@@ -1917,47 +1936,37 @@
             const input = document.getElementById(`${source}-city-input`);
             const query = (overrideName || (input ? input.value : '')).trim();
             if (!query) return;
-            showToast(`Recherche de ${query}...`, 'slate');
             try {
                 const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&polygon_geojson=1&limit=5&q=${encodeURIComponent(query)}`);
                 const results = await res.json();
-                if (!results || !results.length) { showToast('Ville introuvable.', 'amber'); return; }
+                if (!results || !results.length) return showToast(window.state.lang === 'en' ? 'City not found.' : 'Ville introuvable.', 'amber');
                 const withPoly = results.find(r => r.geojson && (r.geojson.type === 'Polygon' || r.geojson.type === 'MultiPolygon'));
                 const chosen = withPoly || results[0];
                 window.state.zoneCenter = [parseFloat(chosen.lat), parseFloat(chosen.lon)];
                 window.state.zoneCityName = chosen.name || query;
-                if (withPoly) { window.state.zonePolygon = chosen.geojson; window.state.zoneMode = 'city'; }
-                else { window.state.zonePolygon = null; window.state.zoneMode = 'circle'; window.state.zoneRadius = 2000; }
+                window.state.zonePolygon = withPoly ? chosen.geojson : null;
+                window.state.zoneMode = withPoly ? 'city' : 'circle';
+                if (!withPoly) window.state.zoneRadius = 2000;
                 drawActiveZone(true);
-                showToast(`Zone réglée : ${window.state.zoneCityName}`, 'green');
+                showToast(`${window.state.lang === 'en' ? 'Zone set:' : 'Zone réglée :'} ${window.state.zoneCityName}`, 'green');
                 if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                     window.firebaseSync.syncRoomConfig();
                 }
-            } catch (e) { showToast('Erreur de recherche de ville.', 'red'); }
+            } catch (e) {
+                showToast(window.state.lang === 'en' ? 'Search error.' : 'Erreur de recherche.', 'red');
+            }
         }
 
         function setZoneAroundCurrentLocation(mode) {
             if (!navigator.geolocation || window.state.isDemoMode) {
-                const [lat, lng] = window.state.myCoords;
-                applyCurrentLocationZone(lat, lng, mode);
-                return;
+                return applyCurrentLocationZone(window.state.myCoords[0], window.state.myCoords[1], mode);
             }
-            showToast('Localisation GPS en cours...', 'slate');
             navigator.geolocation.getCurrentPosition(
                 (pos) => {
-                    const { latitude, longitude } = pos.coords;
-                    window.state.myCoords = [latitude, longitude];
-                    if (window.state.players[window.state.userId]) {
-                        window.state.players[window.state.userId].lat = latitude;
-                        window.state.players[window.state.userId].lng = longitude;
-                    }
-                    applyCurrentLocationZone(latitude, longitude, mode);
+                    window.state.myCoords = [pos.coords.latitude, pos.coords.longitude];
+                    applyCurrentLocationZone(pos.coords.latitude, pos.coords.longitude, mode);
                 },
-                () => {
-                    showToast('GPS indisponible, position actuelle utilisée.', 'amber');
-                    const [lat, lng] = window.state.myCoords;
-                    applyCurrentLocationZone(lat, lng, mode);
-                },
+                () => applyCurrentLocationZone(window.state.myCoords[0], window.state.myCoords[1], mode),
                 { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
             );
         }
@@ -1968,23 +1977,20 @@
                 window.state.zonePolygon = null;
                 setZoneMode('circle');
                 drawActiveZone(true);
-                showToast(`Cercle centré sur ta position (${window.state.zoneRadius} m) !`, 'green');
+                showToast(window.state.lang === 'en' ? `Circle centered (${window.state.zoneRadius} m)!` : `Cercle centré (${window.state.zoneRadius} m) !`, 'green');
                 return;
             }
-            showToast('Détection de ta ville...', 'slate');
             try {
                 const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=10&addressdetails=1`);
                 const data = await res.json();
                 const addr = data.address || {};
                 const cityName = addr.city || addr.town || addr.village || addr.municipality || addr.suburb || addr.county;
-                if (!cityName) { showToast('Ville introuvable, cercle utilisé.', 'amber'); applyCurrentLocationZone(lat, lng, 'circle'); return; }
+                if (!cityName) return applyCurrentLocationZone(lat, lng, 'circle');
                 const lobbyInput = document.getElementById('lobby-city-input');
-                const mapInput = document.getElementById('map-city-input');
                 if (lobbyInput) lobbyInput.value = cityName;
-                if (mapInput) mapInput.value = cityName;
                 setZoneMode('city');
-                await searchCityBoundary('map', cityName);
-            } catch (e) { showToast('Erreur de détection de la ville.', 'red'); }
+                await searchCityBoundary('lobby', cityName);
+            } catch (e) {}
         }
 
         // ==================== MAP & GAME SCREEN ====================
@@ -2007,9 +2013,9 @@
 
             initMap();
             updateRoleUI();
+            updateTeamCountersUI();
             updateTransportUI();
             updateShrinkUI();
-            updateTeamCountersUI();
             if (!window.state.gameStartTs) window.state.gameStartTs = Date.now();
             window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
             window.state.shrinkActive = false;
@@ -2048,8 +2054,7 @@
                 mapEl.classList.remove('map-dark-filter');
                 window.state.tileLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 }).addTo(window.state.map);
             } else {
-                if (theme === 'dark') mapEl.classList.add('map-dark-filter');
-                else mapEl.classList.remove('map-dark-filter');
+                mapEl.classList.toggle('map-dark-filter', theme === 'dark');
                 window.state.tileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(window.state.map);
             }
             ['dark', 'light', 'satellite'].forEach(k => {
@@ -2073,47 +2078,28 @@
                 window.state.zonePolygonLayer = L.geoJSON(window.state.zonePolygon, {
                     style: { color: '#f59e0b', weight: 2.5, fillColor: '#f59e0b', fillOpacity: 0.08 }
                 }).addTo(window.state.map);
-                if (statusEl) statusEl.textContent = window.state.zoneCityName || 'Ville';
+                if (statusEl) statusEl.textContent = window.state.zoneCityName || (window.state.lang === 'en' ? 'City' : 'Ville');
                 if (fit) window.state.map.fitBounds(window.state.zonePolygonLayer.getBounds(), { padding: [24, 24] });
             } else {
                 const baseRadius = window.state.initialZoneRadius || window.state.zoneRadius;
                 if (baseRadius > window.state.zoneRadius) {
                     window.state.initialZoneCircle = L.circle(window.state.zoneCenter, {
-                        radius: baseRadius,
-                        color: '#64748b',
-                        weight: 1.5,
-                        dashArray: '6, 6',
-                        fillColor: '#475569',
-                        fillOpacity: 0.25,
-                        interactive: false
+                        radius: baseRadius, color: '#64748b', weight: 1.5, dashArray: '6, 6', fillColor: '#475569', fillOpacity: 0.25, interactive: false
                     }).addTo(window.state.map);
                 }
-
                 window.state.zoneCircle = L.circle(window.state.zoneCenter, {
-                    radius: window.state.zoneRadius,
-                    color: '#f59e0b',
-                    weight: 2.5,
-                    fillColor: '#f59e0b',
-                    fillOpacity: 0.08,
-                    interactive: false
+                    radius: window.state.zoneRadius, color: '#f59e0b', weight: 2.5, fillColor: '#f59e0b', fillOpacity: 0.08, interactive: false
                 }).addTo(window.state.map);
-
                 if (window.state.shrinkEnabled) {
                     const factor = Math.max(0.1, 1 - (window.state.shrinkPercent || 10) / 100);
                     const maxShrinkFloor = Math.max(window.state.shrinkMinRadius, Math.round(baseRadius * 0.1));
                     const nextRadius = Math.max(maxShrinkFloor, Math.round(window.state.zoneRadius * factor));
                     if (nextRadius < window.state.zoneRadius) {
                         window.state.nextZoneCircle = L.circle(window.state.zoneCenter, {
-                            radius: nextRadius,
-                            color: '#38bdf8',
-                            weight: 2,
-                            dashArray: '6, 8',
-                            fill: false,
-                            interactive: false
+                            radius: nextRadius, color: '#38bdf8', weight: 2, dashArray: '6, 8', fill: false, interactive: false
                         }).addTo(window.state.map);
                     }
                 }
-
                 if (statusEl) statusEl.textContent = `${window.state.zoneRadius} m`;
                 if (fit) window.state.map.fitBounds((window.state.initialZoneCircle || window.state.zoneCircle).getBounds(), { padding: [24, 24] });
             }
@@ -2123,27 +2109,44 @@
         function centerOnMe() { if (window.state.map) window.state.map.setView(window.state.myCoords, 15); }
 
         function updateRoleUI() {
+            const t = I18N[window.state.lang] || I18N.fr;
             const isHunter = window.state.role === 'chasseur';
-            const en = window.state.lang === 'en';
             const badge = document.getElementById('hud-role-badge');
             const roleTxt = document.getElementById('hud-role-text');
-            if (badge) badge.className = `px-3 py-1.5 rounded-xl border backdrop-blur-md shadow-lg text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-1.5 ${isHunter ? 'bg-red-600/90 border-red-400/50' : 'bg-emerald-600/90 border-emerald-400/50'}`;
-            if (roleTxt) roleTxt.textContent = isHunter ? (en ? 'HUNTER' : 'CHASSEUR') : (en ? 'RUNNER' : 'FUGITIF');
+            if (badge) badge.className = `px-2 py-1 rounded-lg border backdrop-blur-md shadow-lg text-[10px] font-extrabold uppercase tracking-wider text-white flex items-center gap-1 whitespace-nowrap ${isHunter ? 'bg-red-600/90 border-red-400/50' : 'bg-emerald-600/90 border-emerald-400/50'}`;
+            if (roleTxt) roleTxt.textContent = isHunter ? t.hunter.toUpperCase() : t.runner.toUpperCase();
 
             document.getElementById('btn-action-capture').classList.toggle('hidden', !isHunter);
             document.getElementById('btn-action-mycode').classList.toggle('hidden', isHunter);
+            document.getElementById('btn-action-revive').classList.toggle('hidden', isHunter || window.state.gameMode !== 'vip');
 
             const dot = document.getElementById('chat-team-dot');
             const title = document.getElementById('chat-team-title');
             if (dot) dot.className = `w-2.5 h-2.5 rounded-full ${isHunter ? 'bg-red-500' : 'bg-emerald-500'}`;
-            if (title) title.textContent = isHunter ? (en ? 'Hunters Channel' : 'Canal Chasseurs') : (en ? 'Runners Channel' : 'Canal Fugitifs');
-            updateTeamCountersUI();
+            if (title) title.textContent = isHunter ? (window.state.lang === 'en' ? 'Hunters Channel' : 'Canal Chasseurs') : (window.state.lang === 'en' ? 'Runners Channel' : 'Canal Fugitifs');
             renderChatMessages();
+            updateTeamCountersUI();
+        }
+
+        function updateTeamCountersUI() {
+            const hEl = document.getElementById('hud-hunters-count');
+            const rEl = document.getElementById('hud-runners-count');
+            const phEl = document.getElementById('pocket-hunters-count');
+            const prEl = document.getElementById('pocket-runners-count');
+            const players = Object.values(window.state.players || {});
+            const hunters = players.filter(p => p.role === 'chasseur').length;
+            const runners = players.filter(p => p.role === 'fugitif').length;
+            const hideHunters = window.state.role === 'fugitif' && window.state.huntersPingOnly && window.state.pingActiveSec <= 0;
+            const hText = hideHunters ? '?' : hunters;
+            if (hEl) hEl.textContent = hText;
+            if (rEl) rEl.textContent = runners;
+            if (phEl) phEl.textContent = hText;
+            if (prEl) prEl.textContent = runners;
         }
 
         function updateMapMarkers() {
             if (typeof renderLobbyPlayers === 'function') renderLobbyPlayers();
-            updateTeamCountersUI();
+            if (typeof updateTeamCountersUI === 'function') updateTeamCountersUI();
             if (!window.state.map) return;
             const pingActive = window.state.pingActiveSec > 0;
             const now = Date.now();
@@ -2166,10 +2169,10 @@
                 const isDowned = p.downedUntil && p.downedUntil > now;
                 const color = isDowned ? '#f59e0b' : (p.role === 'chasseur' ? '#ef4444' : '#22c55e');
                 const ringHtml = (p.role === 'fugitif' && (pingActive || speedExposed)) || (p.role === 'chasseur' && window.state.huntersPingOnly && (pingActive || speedExposed)) ? '<div class="radar-ping-ring"></div>' : '';
-                const labelText = isDowned ? `🩸 ${p.pseudo}` : p.pseudo;
+                const labelSuffix = isDowned ? ' 🩸' : (window.state.gameMode === 'vip' && window.state.vipId === id && (window.state.role === 'fugitif' || window.state.vipRevealed) ? ' 👑' : '');
                 const icon = L.divIcon({
                     className: 'custom-player-marker',
-                    html: `<div style="position:relative;width:14px;height:14px;">${ringHtml}<div style="width:14px;height:14px;border-radius:9999px;background:${color};border:2.5px solid #fff;box-shadow:0 0 10px ${color};"></div><div style="position:absolute;top:16px;left:50%;transform:translateX(-50%);background:rgba(11,15,23,0.9);color:#fff;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;white-space:nowrap;border:1px solid rgba(255,255,255,0.2);">${labelText}</div></div>`,
+                    html: `<div style="position:relative;width:14px;height:14px;">${ringHtml}<div style="width:14px;height:14px;border-radius:9999px;background:${color};border:2.5px solid #fff;box-shadow:0 0 10px ${color};"></div><div style="position:absolute;top:16px;left:50%;transform:translateX(-50%);background:rgba(11,15,23,0.9);color:#fff;font-size:10px;font-weight:700;padding:1px 6px;border-radius:6px;white-space:nowrap;border:1px solid rgba(255,255,255,0.2);">${p.pseudo}${labelSuffix}</div></div>`,
                     iconSize: [14, 14],
                     iconAnchor: [7, 7],
                 });
@@ -2187,7 +2190,7 @@
             });
         }
 
-        // ==================== ANTI-CHEAT SPEED ====================
+        // ==================== ANTI-CHEAT SPEED & GPS ====================
         function haversineDistanceMeters(lat1, lon1, lat2, lon2) {
             const R = 6371000;
             const toRad = (deg) => (deg * Math.PI) / 180;
@@ -2207,14 +2210,10 @@
             try {
                 const now = Date.now();
                 let speedKmh = 0;
-                if (typeof rawSpeedMs === 'number' && !isNaN(rawSpeedMs) && rawSpeedMs >= 0) {
-                    speedKmh = rawSpeedMs * 3.6;
-                } else if (window.state.lastGpsFix) {
+                if (typeof rawSpeedMs === 'number' && !isNaN(rawSpeedMs) && rawSpeedMs >= 0) speedKmh = rawSpeedMs * 3.6;
+                else if (window.state.lastGpsFix) {
                     const dtSec = (now - window.state.lastGpsFix.ts) / 1000;
-                    if (dtSec >= 1) {
-                        const distM = haversineDistanceMeters(window.state.lastGpsFix.lat, window.state.lastGpsFix.lng, lat, lng);
-                        speedKmh = (distM / dtSec) * 3.6;
-                    }
+                    if (dtSec >= 1) speedKmh = (haversineDistanceMeters(window.state.lastGpsFix.lat, window.state.lastGpsFix.lng, lat, lng) / dtSec) * 3.6;
                 }
                 const roundedSpeed = Math.round(Math.min(180, Math.max(0, speedKmh)));
                 window.state.currentSpeedKmh = roundedSpeed;
@@ -2230,42 +2229,43 @@
 
                 if (speedValEl) {
                     speedValEl.textContent = `${roundedSpeed} km/h`;
-                    speedValEl.className = isOver ? 'text-xs font-mono font-extrabold text-red-400' : 'text-xs font-mono font-bold text-slate-200';
+                    speedValEl.className = isOver ? 'text-[10px] font-mono font-extrabold text-red-400' : 'text-[10px] font-mono font-bold text-slate-200';
                 }
                 if (speedBoxEl) {
                     speedBoxEl.className = isOver
-                        ? 'px-2.5 py-1 rounded-xl bg-red-600/30 border border-red-400 backdrop-blur-md shadow-lg text-right animate-pulse'
-                        : 'px-2.5 py-1 rounded-xl bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-right';
+                        ? 'px-2 py-1 rounded-lg bg-red-600/30 border border-red-400 backdrop-blur-md shadow-lg text-right pointer-events-auto whitespace-nowrap animate-pulse'
+                        : 'px-2 py-1 rounded-lg bg-obsidian/90 border border-white/15 backdrop-blur-md shadow-lg text-right pointer-events-auto whitespace-nowrap';
                 }
 
                 if (isOver) {
                     if (!window.state.overspeedStartTs) window.state.overspeedStartTs = now;
                     const elapsedSec = (now - window.state.overspeedStartTs) / 1000;
                     if (warnBanner && warnText) {
-                        warnText.textContent = `VITESSE SUSPECTE : ${roundedSpeed} km/h (max ${limit}) !`;
+                        warnText.textContent = window.state.lang === 'en' ? `SUSPICIOUS SPEED: ${roundedSpeed} km/h (max ${limit})!` : `VITESSE SUSPECTE : ${roundedSpeed} km/h (max ${limit}) !`;
                         warnBanner.classList.remove('hidden');
                     }
                     if (elapsedSec >= 6 && now > (window.state.speedPenaltyUntil || 0)) {
                         window.state.speedPenaltyUntil = now + 60000;
                         playErrorBeepSound();
-                        if (window.state.players[window.state.userId]) {
-                            window.state.players[window.state.userId].speedExposedUntil = window.state.speedPenaltyUntil;
-                        }
+                        if (window.state.players[window.state.userId]) window.state.players[window.state.userId].speedExposedUntil = window.state.speedPenaltyUntil;
                         broadcastLocalEvent({ type: 'speed_alert', runnerId: window.state.userId, pseudo: window.state.pseudo, speed: roundedSpeed });
-                        showToast(`⚠️ Infraction vitesse (${roundedSpeed} km/h) ! Position révélée 60s.`, 'red');
                         updateMapMarkers();
                     }
                 } else {
                     window.state.overspeedStartTs = null;
                     if (warnBanner) warnBanner.classList.add('hidden');
                 }
-            } catch (err) { console.warn('Anti-cheat speed check error:', err); }
+            } catch (err) {}
         }
 
         function checkPlayerZoneStatus() {
             const dist = haversineDistanceMeters(window.state.myCoords[0], window.state.myCoords[1], window.state.zoneCenter[0], window.state.zoneCenter[1]);
             const out = window.state.zoneMode === 'circle' && dist > window.state.zoneRadius;
             document.getElementById('out-of-zone-banner')?.classList.toggle('hidden', !out);
+            if (window.state.downedUntil && window.state.downedUntil > Date.now() && window.state.downedAnchorCoords) {
+                const moved = haversineDistanceMeters(window.state.myCoords[0], window.state.myCoords[1], window.state.downedAnchorCoords[0], window.state.downedAnchorCoords[1]);
+                if (moved > 8) showToast(window.state.lang === 'en' ? '⚠️ Stay still while downed!' : '⚠️ Reste sur place tant que tu es à terre !', 'red');
+            }
         }
 
         function startGPSTracking() {
@@ -2274,6 +2274,7 @@
             window.state.gpsWatchId = navigator.geolocation.watchPosition(
                 (pos) => {
                     const { latitude, longitude, speed } = pos.coords;
+                    window.state.lastGpsSuccessTs = Date.now();
                     evaluateSpeedAntiCheat(latitude, longitude, speed);
                     window.state.myCoords = [latitude, longitude];
                     if (window.state.players[window.state.userId]) {
@@ -2283,13 +2284,14 @@
                     if (window.firebaseSync && window.firebaseSync.enabled) window.firebaseSync.syncMyPlayer();
                     updateMapMarkers();
                     checkPlayerZoneStatus();
+                    updatePocketGpsUI();
                 },
                 (err) => console.warn('GPS error:', err),
-                { enableHighAccuracy: true, maximumAge: 5000 }
+                { enableHighAccuracy: false, maximumAge: 5000 }
             );
         }
 
-        // ==================== DEMO BOTS & CLOCK-SYNCED TIMERS ====================
+        // ==================== DEMO & TIMERS ====================
         function simulateGpsStep() {
             const dLat = (Math.random() - 0.5) * 0.0012;
             const dLng = (Math.random() - 0.5) * 0.0012;
@@ -2331,9 +2333,10 @@
                 const pmm = String(Math.floor(prepLeft / 60)).padStart(2, '0');
                 const pss = String(prepLeft % 60).padStart(2, '0');
                 if (prepText) {
+                    const en = window.state.lang === 'en';
                     prepText.textContent = window.state.role === 'fugitif'
-                        ? `⏳ PRÉPARATION : ${pmm}:${pss} — Cache-toi vite !`
-                        : `⏳ PRÉPARATION : ${pmm}:${pss} — Attends avant de chasser !`;
+                        ? (en ? `⏳ PREP: ${pmm}:${pss} — Go hide!` : `⏳ PRÉPARATION : ${pmm}:${pss} — Cache-toi vite !`)
+                        : (en ? `⏳ PREP: ${pmm}:${pss} — Wait to hunt!` : `⏳ PRÉPARATION : ${pmm}:${pss} — Attends avant de chasser !`);
                 }
                 prepBanner?.classList.remove('hidden');
             } else {
@@ -2341,43 +2344,48 @@
                 if (prepSec > 0 && !window.state.prepDoneNotified && totalElapsedSec >= prepSec) {
                     window.state.prepDoneNotified = true;
                     playBeep(880, 0.25);
-                    showToast('🚨 FIN DE LA PRÉPARATION ! La chasse commence !', 'red');
+                    showToast(window.state.lang === 'en' ? '🚨 PREP OVER! The hunt begins!' : '🚨 FIN DE LA PRÉPARATION ! La chasse commence !', 'red');
                 }
             }
 
-            // Downed banner update (VIP mode)
+            // Downed Banner & 2-min Hunter Conversion
             const downedBanner = document.getElementById('downed-banner');
             const downedText = document.getElementById('downed-banner-text');
             if (window.state.downedUntil && window.state.downedUntil > now) {
                 const leftSec = Math.ceil((window.state.downedUntil - now) / 1000);
                 const dmm = String(Math.floor(leftSec / 60)).padStart(2, '0');
                 const dss = String(leftSec % 60).padStart(2, '0');
-                if (downedText) downedText.textContent = `🩸 TU ES À TERRE ! Ne bouge pas — Conversion en Chasseur dans ${dmm}:${dss}`;
+                if (downedText) {
+                    downedText.textContent = window.state.lang === 'en'
+                        ? `🩸 YOU ARE DOWNED! Stay still — ${dmm}:${dss}`
+                        : `🩸 TU ES À TERRE ! Ne bouge pas — ${dmm}:${dss}`;
+                }
                 downedBanner?.classList.remove('hidden');
             } else if (window.state.downedUntil && window.state.downedUntil <= now) {
                 window.state.downedUntil = 0;
                 downedBanner?.classList.add('hidden');
-                window.state.role = 'chasseur';
-                if (window.state.players[window.state.userId]) {
-                    window.state.players[window.state.userId].role = 'chasseur';
-                    window.state.players[window.state.userId].downedUntil = 0;
+                if (window.state.role === 'fugitif') {
+                    window.state.role = 'chasseur';
+                    if (window.state.players[window.state.userId]) {
+                        window.state.players[window.state.userId].role = 'chasseur';
+                        window.state.players[window.state.userId].downedUntil = 0;
+                    }
+                    updateRoleUI();
+                    updateMapMarkers();
+                    if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) window.firebaseSync.syncMyPlayer();
+                    showToast(window.state.lang === 'en' ? '💀 Not revived in time! You are now a Hunter.' : '💀 Non réanimé à temps ! Tu deviens Chasseur.', 'red');
                 }
-                updateRoleUI();
-                showToast('⏱️ Personne ne t’a réanimé ! Tu es maintenant Chasseur.', 'red');
-                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) window.firebaseSync.syncMyPlayer();
             } else {
                 downedBanner?.classList.add('hidden');
             }
 
-            // Show Revive button if a Runner teammate is downed nearby
-            const reviveBtn = document.getElementById('btn-action-revive');
-            if (reviveBtn) {
-                const hasNearbyDowned = window.state.role === 'fugitif' && !(window.state.downedUntil > now) &&
-                    Object.entries(window.state.players).some(([id, p]) =>
-                        id !== window.state.userId && p.role === 'fugitif' && p.downedUntil > now &&
-                        haversineDistanceMeters(window.state.myCoords[0], window.state.myCoords[1], p.lat, p.lng) <= 25
-                    );
-                reviveBtn.classList.toggle('hidden', !hasNearbyDowned);
+            // VIP Name Reveal
+            if (window.state.gameMode === 'vip' && window.state.vipId && !window.state.vipRevealed && elapsedSec >= (window.state.vipRevealDelaySec || 300)) {
+                window.state.vipRevealed = true;
+                const vipName = window.state.players[window.state.vipId]?.pseudo || 'VIP';
+                playBeep(700, 0.25);
+                showToast(window.state.lang === 'en' ? `👑 VIP REVEALED: ${vipName}!` : `👑 VIP RÉVÉLÉ : ${vipName} !`, 'amber');
+                updateMapMarkers();
             }
 
             // Game Duration Countdown
@@ -2386,7 +2394,11 @@
             const gss = String(gameLeftSec % 60).padStart(2, '0');
             const gameTimerEl = document.getElementById('hud-game-timer');
             if (gameTimerEl) gameTimerEl.textContent = `${gmm}:${gss}`;
-            if (!inPrep && gameLeftSec === 0 && !window.state.gameEndedNotified) {
+            const pocketTimerEl = document.getElementById('pocket-timer');
+            if (pocketTimerEl) pocketTimerEl.textContent = `${gmm}:${gss}`;
+            updatePocketGpsUI();
+
+            if (gameLeftSec === 0 && !window.state.gameEndedNotified) {
                 window.state.gameEndedNotified = true;
                 const remainingRunners = Object.values(window.state.players).filter(p => p.role === 'fugitif').length;
                 const winner = remainingRunners > 0 ? 'fugitif' : 'chasseur';
@@ -2394,9 +2406,9 @@
                 broadcastLocalEvent({ type: 'game_over', winner });
             }
 
+            // Radar Ping Cycle
             const cycleSec = window.state.radarIntervalSec + window.state.radarPingDurationSec;
             const posInCycle = elapsedSec % cycleSec;
-
             const wasPingActive = window.state.pingActiveSec > 0;
             if (!inPrep && elapsedSec > 0 && posInCycle < window.state.radarPingDurationSec && elapsedSec >= window.state.radarIntervalSec) {
                 window.state.pingActiveSec = window.state.radarPingDurationSec - posInCycle;
@@ -2405,39 +2417,34 @@
                     playBeep(920, 0.18);
                     document.getElementById('ping-alert-banner')?.classList.remove('hidden');
                     updateMapMarkers();
-                    updateTeamCountersUI();
                 }
             } else {
                 window.state.pingActiveSec = 0;
-                window.state.radarCountdownSec = Math.max(0, cycleSec - posInCycle);
+                window.state.radarCountdownSec = inPrep ? window.state.radarIntervalSec : Math.max(0, cycleSec - posInCycle);
                 if (wasPingActive) {
                     document.getElementById('ping-alert-banner')?.classList.add('hidden');
                     updateMapMarkers();
-                    updateTeamCountersUI();
                 }
             }
-
             const mm = String(Math.floor(window.state.radarCountdownSec / 60)).padStart(2, '0');
             const ss = String(window.state.radarCountdownSec % 60).padStart(2, '0');
             const timerEl = document.getElementById('hud-radar-timer');
             if (timerEl) timerEl.textContent = window.state.pingActiveSec > 0 ? `PING ${window.state.pingActiveSec}s` : `${mm}:${ss}`;
 
-            // Shrinking Zone synced to elapsedSec
+            // Shrinking Zone
             if (window.state.shrinkEnabled) {
                 const delay = window.state.shrinkDelaySec;
                 const interval = window.state.shrinkIntervalSec;
                 let shrinkLeft = 0;
-                if (elapsedSec < delay) {
-                    shrinkLeft = delay - elapsedSec;
-                } else {
+                if (elapsedSec < delay) shrinkLeft = delay - elapsedSec;
+                else {
                     const stepIndex = Math.floor((elapsedSec - delay) / interval) + 1;
                     if (window.state.isHost && stepIndex > window.state.lastShrinkStepApplied) {
                         window.state.lastShrinkStepApplied = stepIndex;
                         window.state.shrinkActive = true;
                         triggerZoneShrinkStep();
                     }
-                    const nextStepAt = delay + stepIndex * interval;
-                    shrinkLeft = Math.max(0, nextStepAt - elapsedSec);
+                    shrinkLeft = Math.max(0, delay + stepIndex * interval - elapsedSec);
                 }
                 window.state.shrinkCountdownSec = shrinkLeft;
                 const smm = String(Math.floor(shrinkLeft / 60)).padStart(2, '0');
@@ -2458,10 +2465,9 @@
             playBeep(920, 0.18);
             document.getElementById('ping-alert-banner')?.classList.remove('hidden');
             updateMapMarkers();
-            updateTeamCountersUI();
         }
 
-        // ==================== VIP DOWNED / REVIVE / HELP ALERT ====================
+        // ==================== VIP DOWNED / HELP / REVIVE ====================
         function applyPlayerDownedEvent(runnerId, runnerPseudo, hunterPseudo, downedUntil) {
             if (window.state.players[runnerId]) {
                 window.state.players[runnerId].downedUntil = downedUntil;
@@ -2474,7 +2480,7 @@
                 if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) window.firebaseSync.syncMyPlayer();
             }
             playBeep(440, 0.25);
-            showToast(`🩸 ${runnerPseudo} a été touché par ${hunterPseudo} ! Il a 2 min pour être réanimé.`, 'amber');
+            showToast(window.state.lang === 'en' ? `🩸 ${runnerPseudo} was tagged by ${hunterPseudo}! 2 min to revive.` : `🩸 ${runnerPseudo} a été touché par ${hunterPseudo} ! 2 min pour être réanimé.`, 'amber');
             updateMapMarkers();
             syncTimersFromClock();
         }
@@ -2489,8 +2495,8 @@
                 window.state.respawnUntil = respawnUntil;
                 if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) window.firebaseSync.syncMyPlayer();
             }
-            playBeep(780, 0.2);
-            showToast(`💉 ${reviverPseudo} a réanimé ${runnerPseudo} ! Retour en jeu dans 30s.`, 'green');
+            playBeep(880, 0.2);
+            showToast(window.state.lang === 'en' ? `💚 ${runnerPseudo} revived by ${reviverPseudo}! Back in 30s.` : `💚 ${runnerPseudo} réanimé par ${reviverPseudo} ! Retour dans 30s.`, 'green');
             updateMapMarkers();
             syncTimersFromClock();
         }
@@ -2500,24 +2506,28 @@
             if (!window.state.downedUntil || window.state.downedUntil <= now) return;
             if (now - (window.state.lastHelpAlertTs || 0) < 15000) {
                 const waitSec = Math.ceil((15000 - (now - window.state.lastHelpAlertTs)) / 1000);
-                showToast(`Patiente encore ${waitSec}s avant de renvoyer une alerte.`, 'slate');
+                showToast(window.state.lang === 'en' ? `Wait ${waitSec}s before sending another alert.` : `Patiente encore ${waitSec}s avant de renvoyer une alerte.`, 'slate');
                 return;
             }
             window.state.lastHelpAlertTs = now;
             playBeep(740, 0.2);
-            showToast('🆘 Alerte envoyée à tout le monde (y compris les chasseurs) !', 'amber');
+            showToast(window.state.lang === 'en' ? '🆘 Help alert sent to everyone (including hunters)!' : '🆘 Alerte envoyée à tout le monde (y compris les chasseurs) !', 'amber');
             broadcastLocalEvent({ type: 'downed_help_request', runnerId: window.state.userId, pseudo: window.state.pseudo });
         }
 
         function reviveNearbyTeammate() {
             const now = Date.now();
-            const match = Object.entries(window.state.players).find(([id, p]) =>
-                id !== window.state.userId && p.role === 'fugitif' && p.downedUntil > now &&
-                haversineDistanceMeters(window.state.myCoords[0], window.state.myCoords[1], p.lat, p.lng) <= 25
-            );
-            if (!match) { showToast('Aucun coéquipier à terre à proximité (25 m).', 'amber'); return; }
-            const [runnerId, runner] = match;
-            const respawnUntil = Date.now() + 30000;
+            const target = Object.entries(window.state.players).find(([id, p]) => {
+                if (id === window.state.userId || p.role !== 'fugitif') return false;
+                if (!p.downedUntil || p.downedUntil <= now) return false;
+                return haversineDistanceMeters(window.state.myCoords[0], window.state.myCoords[1], p.lat, p.lng) <= 25;
+            });
+            if (!target) {
+                showToast(window.state.lang === 'en' ? 'No downed teammate within 25 m.' : 'Aucun coéquipier à terre à moins de 25 m.', 'amber');
+                return;
+            }
+            const [runnerId, runner] = target;
+            const respawnUntil = now + 30000;
             applyPlayerRevivedEvent(runnerId, runner.pseudo, window.state.pseudo, respawnUntil);
             broadcastLocalEvent({ type: 'player_revived', runnerId, runnerPseudo: runner.pseudo, reviverPseudo: window.state.pseudo, respawnUntil });
         }
@@ -2533,7 +2543,7 @@
             document.getElementById('my-capture-pin-display').textContent = window.state.myCapturePin;
             if (window.state.players[window.state.userId]) window.state.players[window.state.userId].pin = window.state.myCapturePin;
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) window.firebaseSync.syncMyPlayer();
-            showToast('Nouveau code généré !', 'green');
+            showToast(window.state.lang === 'en' ? 'New code generated!' : 'Nouveau code généré !', 'green');
         }
 
         function openCaptureModal() {
@@ -2542,11 +2552,9 @@
             const hints = document.getElementById('demo-pin-hints');
             if (window.state.isDemoMode) {
                 const list = Object.values(window.state.players).filter(p => p.isBot && p.role === 'fugitif').map(p => `${p.pseudo}: ${p.pin}`);
-                hints.textContent = list.length ? `Codes démo → ${list.join(' | ')}` : 'Tous les fugitifs sont capturés !';
+                hints.textContent = list.length ? `${window.state.lang === 'en' ? 'Demo codes →' : 'Codes démo →'} ${list.join(' | ')}` : 'All captured!';
                 hints.classList.remove('hidden');
-            } else {
-                hints.classList.add('hidden');
-            }
+            } else hints.classList.add('hidden');
             document.getElementById('modal-capture').classList.remove('hidden');
         }
         function closeCaptureModal() { document.getElementById('modal-capture').classList.add('hidden'); }
@@ -2560,18 +2568,16 @@
 
         function submitCapturePin() {
             const code = window.state.keypadBuffer;
-            const matchEntry = Object.entries(window.state.players).find(([id, p]) => p.role === 'fugitif' && p.pin === code);
+            const matchEntry = Object.entries(window.state.players).find(([, p]) => p.role === 'fugitif' && p.pin === code);
             if (!matchEntry) {
                 playErrorBeepSound();
                 const card = document.getElementById('capture-modal-card');
-                card.classList.remove('animate-shake');
-                void card.offsetWidth;
-                card.classList.add('animate-shake');
-                showToast('Code invalide !', 'red');
+                card.classList.remove('animate-shake'); void card.offsetWidth; card.classList.add('animate-shake');
+                showToast(window.state.lang === 'en' ? 'Invalid code!' : 'Code invalide !', 'red');
                 return;
             }
             const [runnerId, runner] = matchEntry;
-            if (window.state.gameMode === 'vip' && window.state.vipId && runnerId !== window.state.vipId) {
+            if (window.state.gameMode === 'vip' && runnerId !== window.state.vipId) {
                 const downedUntil = Date.now() + 120000;
                 applyPlayerDownedEvent(runnerId, runner.pseudo, window.state.pseudo, downedUntil);
                 broadcastLocalEvent({ type: 'player_downed', runnerId, runnerPseudo: runner.pseudo, hunterPseudo: window.state.pseudo, downedUntil });
@@ -2584,17 +2590,19 @@
 
         function applyCaptureEvent(runnerId, runnerPseudo, hunterPseudo) {
             if (window.state.players[runnerId]) window.state.players[runnerId].role = 'chasseur';
-            if (runnerId === window.state.userId) {
-                window.state.role = 'chasseur';
-                updateRoleUI();
-            }
+            if (runnerId === window.state.userId) { window.state.role = 'chasseur'; updateRoleUI(); }
             const flash = document.getElementById('capture-flash');
-            flash.classList.remove('hidden');
-            setTimeout(() => flash.classList.add('hidden'), 350);
+            flash.classList.remove('hidden'); setTimeout(() => flash.classList.add('hidden'), 350);
             playBeep(660, 0.25);
-            showToast(`⚡ ${runnerPseudo} a été capturé par ${hunterPseudo} !`, 'red');
+            showToast(window.state.lang === 'en' ? `⚡ ${runnerPseudo} was captured by ${hunterPseudo}!` : `⚡ ${runnerPseudo} a été capturé par ${hunterPseudo} !`, 'red');
             updateMapMarkers();
 
+            if (window.state.gameMode === 'vip' && runnerId === window.state.vipId && !window.state.gameEndedNotified) {
+                window.state.gameEndedNotified = true;
+                showGameOverModal('chasseur');
+                broadcastLocalEvent({ type: 'game_over', winner: 'chasseur' });
+                return;
+            }
             const remainingRunners = Object.values(window.state.players).filter(p => p.role === 'fugitif').length;
             if (remainingRunners === 0 && !window.state.gameEndedNotified) {
                 openAllCaughtModal();
@@ -2607,7 +2615,6 @@
             const modal = document.getElementById('modal-all-caught');
             if (!modal || !modal.classList.contains('hidden')) return;
             modal.classList.remove('hidden');
-
             const isStartingHunter = window.state.initialRole === 'chasseur';
             document.getElementById('all-caught-host-controls')?.classList.toggle('hidden', !isStartingHunter);
             document.getElementById('all-caught-wait-msg')?.classList.toggle('hidden', isStartingHunter);
@@ -2617,7 +2624,6 @@
             window.state.allCaughtLeftSec = 20;
             const cdEl = document.getElementById('all-caught-countdown');
             if (cdEl) cdEl.textContent = `${window.state.allCaughtLeftSec}s`;
-
             window.state.allCaughtTimer = setInterval(() => {
                 window.state.allCaughtLeftSec--;
                 if (cdEl) cdEl.textContent = `${Math.max(0, window.state.allCaughtLeftSec)}s`;
@@ -2636,12 +2642,11 @@
         function renderAllCaughtPlayersList() {
             const listEl = document.getElementById('all-caught-players-list');
             if (!listEl) return;
-            const entries = Object.entries(window.state.players);
-            listEl.innerHTML = entries.map(([id, p]) => {
-                const isRunner = p.role === 'fugitif';
-                const btnHtml = isRunner
-                    ? `<span class="text-[10px] font-bold text-emerald-400">Fugitif</span>`
-                    : `<button onclick="restorePlayerAsRunner('${id}')" class="px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-400/40 text-emerald-300 text-[10px] font-bold">Remettre Fugitif</button>`;
+            const t = I18N[window.state.lang] || I18N.fr;
+            listEl.innerHTML = Object.entries(window.state.players).map(([id, p]) => {
+                const btnHtml = p.role === 'fugitif'
+                    ? `<span class="text-[10px] font-bold text-emerald-400">${t.runner}</span>`
+                    : `<button onclick="restorePlayerAsRunner('${id}')" class="px-2 py-1 rounded-lg bg-emerald-600/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-bold">${window.state.lang === 'en' ? 'Set Runner' : 'Remettre Fugitif'}</button>`;
                 return `<div class="flex items-center justify-between px-2 py-1.5 rounded-xl bg-panel/70 border border-white/5 text-xs"><span class="font-semibold text-white">${p.pseudo}</span>${btnHtml}</div>`;
             }).join('');
         }
@@ -2658,10 +2663,9 @@
 
         function resumeGameAfterFix() {
             const remainingRunners = Object.values(window.state.players).filter(p => p.role === 'fugitif').length;
-            if (remainingRunners === 0) { showToast('Remets au moins 1 joueur en Fugitif pour reprendre !', 'amber'); return; }
+            if (remainingRunners === 0) return showToast(window.state.lang === 'en' ? 'Restore at least 1 Runner!' : 'Remets au moins 1 Fugitif !', 'amber');
             closeAllCaughtModal();
             broadcastLocalEvent({ type: 'resume_game_fix' });
-            showToast('La partie reprend !', 'green');
         }
 
         function confirmHuntersVictory(broadcast = false) {
@@ -2678,54 +2682,50 @@
             const titleEl = document.getElementById('game-over-title');
             const descEl = document.getElementById('game-over-desc');
             if (!modal) return;
+            const en = window.state.lang === 'en';
             const runnersWon = winner === 'fugitif';
-            if (card) {
-                card.className = runnersWon
-                    ? 'w-full max-w-xs bg-emerald-950/95 border-2 border-emerald-500/70 rounded-3xl p-6 text-center shadow-2xl'
-                    : 'w-full max-w-xs bg-red-950/95 border-2 border-red-500/70 rounded-3xl p-6 text-center shadow-2xl';
-            }
+            if (card) card.className = runnersWon
+                ? 'w-full max-w-xs bg-emerald-950/95 border-2 border-emerald-500/70 rounded-3xl p-6 text-center shadow-2xl'
+                : 'w-full max-w-xs bg-red-950/95 border-2 border-red-500/70 rounded-3xl p-6 text-center shadow-2xl';
             if (iconEl) iconEl.textContent = runnersWon ? '🎉' : '💀';
             if (titleEl) {
-                titleEl.textContent = runnersWon ? 'Victoire des Runners !' : 'Défaite des Runners !';
+                titleEl.textContent = runnersWon ? (en ? 'Runners Victory!' : 'Victoire des Runners !') : (en ? 'Runners Defeat!' : 'Défaite des Runners !');
                 titleEl.className = runnersWon ? 'text-xl font-extrabold text-emerald-400 mb-1' : 'text-xl font-extrabold text-red-400 mb-1';
             }
-            if (descEl) {
-                descEl.textContent = runnersWon
-                    ? 'Au moins un fugitif a survécu jusqu’à la fin du temps imparti !'
-                    : 'Tous les fugitifs ont été capturés par les chasseurs.';
-            }
+            if (descEl) descEl.textContent = runnersWon
+                ? (en ? 'At least one runner survived until the end!' : 'Au moins un fugitif a survécu jusqu’à la fin !')
+                : (en ? 'All runners (or the VIP) were captured.' : 'Tous les fugitifs (ou le VIP) ont été capturés.');
             modal.classList.remove('hidden');
             playBeep(runnersWon ? 880 : 300, 0.3);
         }
 
         function closeGameOverModal() { document.getElementById('modal-game-over')?.classList.add('hidden'); }
 
+        function openHelpModal() {
+            document.getElementById('modal-help')?.classList.remove('hidden');
+            if (window.lucide) lucide.createIcons();
+        }
+        function closeHelpModal() {
+            document.getElementById('modal-help')?.classList.add('hidden');
+        }
+
         // ==================== TEAM & GLOBAL CHAT ====================
         function setChatChannel(channel) {
             window.state.chatChannel = channel === 'global' ? 'global' : 'team';
-            const t = I18N[window.state.lang] || I18N.fr;
             const tabTeam = document.getElementById('chat-tab-team');
             const tabGlobal = document.getElementById('chat-tab-global');
             const isGlobal = window.state.chatChannel === 'global';
-            if (tabTeam) {
-                tabTeam.className = !isGlobal
-                    ? 'py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 border border-amber-400 text-amber-300 transition'
-                    : 'py-1 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300 transition';
-            }
-            if (tabGlobal) {
-                tabGlobal.className = isGlobal
-                    ? 'py-1 rounded-lg text-[10px] font-bold bg-sky-500/20 border border-sky-400 text-sky-300 transition'
-                    : 'py-1 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300 transition';
-            }
+            if (tabTeam) tabTeam.className = !isGlobal ? 'py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 border border-amber-400 text-amber-300 transition' : 'py-1 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300 transition';
+            if (tabGlobal) tabGlobal.className = isGlobal ? 'py-1 rounded-lg text-[10px] font-bold bg-sky-500/20 border border-sky-400 text-sky-300 transition' : 'py-1 rounded-lg text-[10px] font-bold bg-panel border border-white/10 text-slate-300 transition';
             const dot = document.getElementById('chat-team-dot');
             const title = document.getElementById('chat-team-title');
             if (isGlobal) {
                 if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-sky-400';
-                if (title) title.textContent = t.chatTitleGlobal;
+                if (title) title.textContent = window.state.lang === 'en' ? 'Session Chat (All)' : 'Tchat de Session (Tous)';
             } else {
                 const isHunter = window.state.role === 'chasseur';
                 if (dot) dot.className = `w-2.5 h-2.5 rounded-full ${isHunter ? 'bg-red-500' : 'bg-emerald-500'}`;
-                if (title) title.textContent = isHunter ? t.chatTitleHunters : t.chatTitleRunners;
+                if (title) title.textContent = isHunter ? (window.state.lang === 'en' ? 'Hunters Channel' : 'Canal Chasseurs') : (window.state.lang === 'en' ? 'Runners Channel' : 'Canal Fugitifs');
             }
             renderChatMessages();
         }
@@ -2740,10 +2740,7 @@
             const channelKey = window.state.chatChannel === 'global' ? 'global' : window.state.role;
             const msgs = window.state.messages[channelKey] || [];
             if (!msgs.length) {
-                const emptyLabel = channelKey === 'global'
-                    ? 'Session (Tous)'
-                    : (window.state.role === 'chasseur' ? 'Chasseurs' : 'Fugitifs');
-                box.innerHTML = `<div class="text-[11px] text-slate-500 text-center py-4">Aucun message dans le canal ${emptyLabel}.</div>`;
+                box.innerHTML = `<div class="text-[11px] text-slate-500 text-center py-4">${window.state.lang === 'en' ? 'No messages yet.' : 'Aucun message.'}</div>`;
                 return;
             }
             box.innerHTML = msgs.map(m => {
@@ -2759,29 +2756,132 @@
             const text = input.value.trim();
             if (!text) return;
             input.value = '';
-            sendQuickMessage(text);
-        }
-        function sendQuickMessage(text) {
             const channelKey = window.state.chatChannel === 'global' ? 'global' : window.state.role;
             const msgId = `${window.state.userId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            const msg = {
-                type: 'chat',
-                msgId,
-                team: channelKey,
-                role: window.state.role,
-                pseudo: window.state.pseudo,
-                text,
-                ts: Date.now()
-            };
-            const list = window.state.messages[channelKey];
-            if (list && !list.some(m => m.msgId === msgId)) {
-                list.push({ msgId: msg.msgId, pseudo: msg.pseudo, role: msg.role, text: msg.text, ts: msg.ts });
-                renderChatMessages();
-            }
+            const msg = { type: 'chat', msgId, team: channelKey, role: window.state.role, pseudo: window.state.pseudo, text, ts: Date.now() };
+            window.state.messages[channelKey].push({ msgId: msg.msgId, pseudo: msg.pseudo, role: msg.role, text: msg.text, ts: msg.ts });
+            renderChatMessages();
             broadcastLocalEvent(msg);
         }
 
-        // ==================== RECONNECT, OWNER TRANSFER & LEAVE ====================
+        // ==================== POCKET MODE & WAKE LOCK ====================
+        async function requestScreenWakeLock() {
+            if (!('wakeLock' in navigator)) return;
+            try {
+                if (window.state.wakeLock) return;
+                window.state.wakeLock = await navigator.wakeLock.request('screen');
+                window.state.wakeLock.addEventListener('release', () => {
+                    window.state.wakeLock = null;
+                });
+            } catch (err) {
+                console.warn('Wake Lock error:', err);
+            }
+        }
+
+        function releaseScreenWakeLock() {
+            if (window.state.wakeLock) {
+                try { window.state.wakeLock.release(); } catch (e) {}
+                window.state.wakeLock = null;
+            }
+        }
+
+        function updatePocketGpsUI() {
+            const dot = document.getElementById('pocket-gps-dot');
+            const lbl = document.getElementById('pocket-gps-status');
+            if (!dot || !lbl) return;
+            const en = window.state.lang === 'en';
+            if (window.state.isDemoMode) {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500/80';
+                lbl.textContent = en ? 'GPS DEMO OK' : 'GPS DÉMO OK';
+                return;
+            }
+            const ageSec = window.state.lastGpsSuccessTs ? (Date.now() - window.state.lastGpsSuccessTs) / 1000 : Infinity;
+            if (ageSec < 20) {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500/80';
+                lbl.textContent = 'GPS OK';
+            } else if (ageSec < 60) {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500/80 animate-pulse';
+                lbl.textContent = en ? 'GPS WEAK' : 'GPS FAIBLE';
+            } else {
+                dot.className = 'w-2.5 h-2.5 rounded-full bg-red-500/80 animate-pulse';
+                lbl.textContent = en ? 'GPS SEARCHING...' : 'GPS RECHERCHE...';
+            }
+        }
+
+        function enterPocketMode() {
+            window.state.pocketModeActive = true;
+            const overlay = document.getElementById('pocket-mode-overlay');
+            if (!overlay) return;
+            const en = window.state.lang === 'en';
+            const title = document.getElementById('pocket-title');
+            const label = document.getElementById('pocket-slide-label');
+            if (title) title.textContent = en ? 'POCKET MODE ACTIVE' : 'MODE POCHE ACTIF';
+            if (label) label.textContent = en ? 'Slide to unlock →' : 'Glisser pour débloquer →';
+            overlay.classList.remove('hidden');
+            resetPocketSlider();
+            updateTeamCountersUI();
+            updatePocketGpsUI();
+            requestScreenWakeLock();
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function exitPocketMode() {
+            window.state.pocketModeActive = false;
+            document.getElementById('pocket-mode-overlay')?.classList.add('hidden');
+            resetPocketSlider();
+            releaseScreenWakeLock();
+        }
+
+        function resetPocketSlider() {
+            const thumb = document.getElementById('pocket-slider-thumb');
+            if (thumb) {
+                thumb.style.transition = 'transform 0.2s ease';
+                thumb.style.transform = 'translateX(0px)';
+            }
+        }
+
+        function initPocketSlider() {
+            const track = document.getElementById('pocket-slider-track');
+            const thumb = document.getElementById('pocket-slider-thumb');
+            if (!track || !thumb) return;
+
+            let dragging = false;
+            let startX = 0;
+            let maxOffset = 0;
+
+            const startDrag = (clientX) => {
+                dragging = true;
+                startX = clientX;
+                maxOffset = Math.max(0, track.clientWidth - thumb.offsetWidth - 8);
+                thumb.style.transition = 'none';
+            };
+
+            const moveDrag = (clientX) => {
+                if (!dragging) return;
+                const dx = Math.max(0, Math.min(maxOffset, clientX - startX));
+                thumb.style.transform = `translateX(${dx}px)`;
+                if (maxOffset > 0 && dx >= maxOffset * 0.88) {
+                    dragging = false;
+                    exitPocketMode();
+                }
+            };
+
+            const endDrag = () => {
+                if (!dragging) return;
+                dragging = false;
+                resetPocketSlider();
+            };
+
+            thumb.addEventListener('touchstart', (e) => { if (e.touches[0]) startDrag(e.touches[0].clientX); }, { passive: true });
+            window.addEventListener('touchmove', (e) => { if (dragging && e.touches[0]) moveDrag(e.touches[0].clientX); }, { passive: true });
+            window.addEventListener('touchend', endDrag);
+
+            thumb.addEventListener('mousedown', (e) => startDrag(e.clientX));
+            window.addEventListener('mousemove', (e) => moveDrag(e.clientX));
+            window.addEventListener('mouseup', endDrag);
+        }
+
+        // ==================== RECONNECT, RETURN TO LOBBY & RESTART ====================
         function saveReconnectSession() {
             if (!window.state.roomCode || window.state.roomCode === 'DEMO') return;
             window.state.reconnectSession = {
@@ -2802,11 +2902,8 @@
                 const raw = localStorage.getItem('manhunt_reconnect');
                 if (!raw) return;
                 const parsed = JSON.parse(raw);
-                if (parsed && parsed.expiresAt && Date.now() < parsed.expiresAt) {
-                    window.state.reconnectSession = parsed;
-                } else {
-                    localStorage.removeItem('manhunt_reconnect');
-                }
+                if (parsed && parsed.expiresAt && Date.now() < parsed.expiresAt) window.state.reconnectSession = parsed;
+                else localStorage.removeItem('manhunt_reconnect');
             } catch (e) {}
         }
 
@@ -2833,7 +2930,7 @@
                 }
                 const mm = String(Math.floor(leftSec / 60)).padStart(2, '0');
                 const ss = String(leftSec % 60).padStart(2, '0');
-                lbl.textContent = `Rejoindre ${s.roomCode} (${mm}:${ss})`;
+                lbl.textContent = `${window.state.lang === 'en' ? 'Rejoin' : 'Rejoindre'} ${s.roomCode} (${mm}:${ss})`;
                 btn.classList.remove('hidden');
             };
             tick();
@@ -2843,7 +2940,7 @@
         function reconnectPreviousGame() {
             const s = window.state.reconnectSession;
             if (!s || Date.now() >= s.expiresAt) {
-                showToast('Le délai de reconnexion a expiré.', 'amber');
+                showToast(window.state.lang === 'en' ? 'Reconnect window expired.' : 'Le délai de reconnexion a expiré.', 'amber');
                 updateReconnectButton();
                 return;
             }
@@ -2861,19 +2958,16 @@
         }
 
         function returnToLobby(broadcast = true) {
+            exitPocketMode();
             clearInterval(window.state.radarInterval);
             clearInterval(window.state.demoBotInterval);
             if (window.state.gpsWatchId !== null && navigator.geolocation) {
                 navigator.geolocation.clearWatch(window.state.gpsWatchId);
                 window.state.gpsWatchId = null;
             }
-            document.getElementById('ping-alert-banner')?.classList.add('hidden');
-            document.getElementById('out-of-zone-banner')?.classList.add('hidden');
-            document.getElementById('speed-warning-banner')?.classList.add('hidden');
-            document.getElementById('prep-banner')?.classList.add('hidden');
-            document.getElementById('downed-banner')?.classList.add('hidden');
-            document.getElementById('zone-settings-panel')?.classList.add('hidden');
-            document.getElementById('chat-panel')?.classList.add('hidden');
+            ['ping-alert-banner', 'out-of-zone-banner', 'speed-warning-banner', 'zone-settings-panel', 'chat-panel', 'prep-banner', 'downed-banner'].forEach(id => {
+                document.getElementById(id)?.classList.add('hidden');
+            });
             if (broadcast) {
                 broadcastLocalEvent({ type: 'player_returned_lobby', userId: window.state.userId, pseudo: window.state.pseudo });
                 if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
@@ -2881,48 +2975,18 @@
                 }
             }
             showLobbyScreen();
-            showToast('De retour dans le lobby !', 'slate');
-        }
-
-        function findNextOwner() {
-            const entries = Object.entries(window.state.players || {});
-            if (!entries.length) return null;
-            entries.sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
-            return entries[0][0];
-        }
-
-        function handlePlayerLeftEvent(userId, pseudo, wasHost) {
-            if (userId && window.state.players[userId]) {
-                delete window.state.players[userId];
-                updateMapMarkers();
-            }
-            if (userId !== window.state.userId) {
-                showToast(`👋 ${pseudo || 'Un joueur'} a quitté la partie.`, 'slate');
-            }
-            if (wasHost && !window.state.isHost) {
-                const nextOwnerId = findNextOwner();
-                if (nextOwnerId === window.state.userId) {
-                    window.state.isHost = true;
-                    document.getElementById('lobby-host-settings')?.classList.remove('hidden');
-                    document.getElementById('btn-lobby-start')?.classList.remove('hidden');
-                    document.getElementById('lobby-wait-host')?.classList.add('hidden');
-                    document.getElementById('btn-owner-restart')?.classList.remove('hidden');
-                    showToast("👑 L'ancien Owner a quitté. Tu es maintenant l'Owner !", 'amber');
-                    if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                        window.firebaseSync.syncRoomConfig();
-                    }
-                }
-            }
+            showToast(window.state.lang === 'en' ? 'Back in the lobby!' : 'De retour dans le lobby !', 'slate');
         }
 
         function openLeaveModal() { document.getElementById('modal-leave').classList.remove('hidden'); }
         function closeLeaveModal() { document.getElementById('modal-leave').classList.add('hidden'); }
-        function confirmLeaveGame() {
+        function confirmLeaveGame(wasKicked = false) {
             closeLeaveModal();
-            saveReconnectSession();
+            exitPocketMode();
+            if (!wasKicked) saveReconnectSession();
             if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
                 window.firebaseSync.markPlayerLeft();
-                broadcastLocalEvent({ type: 'player_left', userId: window.state.userId, pseudo: window.state.pseudo, wasHost: window.state.isHost });
+                if (!wasKicked) broadcastLocalEvent({ type: 'player_left', userId: window.state.userId, pseudo: window.state.pseudo, wasHost: window.state.isHost });
                 window.firebaseSync.leaveRoom();
             }
             clearInterval(window.state.radarInterval);
@@ -2931,14 +2995,11 @@
                 navigator.geolocation.clearWatch(window.state.gpsWatchId);
                 window.state.gpsWatchId = null;
             }
-            document.getElementById('ping-alert-banner')?.classList.add('hidden');
-            document.getElementById('out-of-zone-banner')?.classList.add('hidden');
-            document.getElementById('speed-warning-banner')?.classList.add('hidden');
-            document.getElementById('prep-banner')?.classList.add('hidden');
-            document.getElementById('downed-banner')?.classList.add('hidden');
-            document.getElementById('zone-settings-panel')?.classList.add('hidden');
+            ['ping-alert-banner', 'out-of-zone-banner', 'speed-warning-banner', 'zone-settings-panel', 'prep-banner', 'downed-banner'].forEach(id => {
+                document.getElementById(id)?.classList.add('hidden');
+            });
             leaveToHome();
-            showToast('Tu as quitté la partie. Reconnexion possible pendant 5 min.', 'amber');
+            if (!wasKicked) showToast(window.state.lang === 'en' ? 'You left the game. Reconnect available for 5 min.' : 'Tu as quitté la partie. Reconnexion possible pendant 5 min.', 'amber');
         }
 
         function performGameRestart(broadcast = false) {
@@ -2953,18 +3014,16 @@
             window.state.speedPenaltyUntil = 0;
             window.state.overspeedStartTs = null;
             window.state.downedUntil = 0;
-            window.state.respawnUntil = 0;
+            window.state.vipRevealed = false;
             window.state.myCapturePin = String(Math.floor(1000 + Math.random() * 9000));
             Object.values(window.state.players).forEach(p => {
                 p.speedExposedUntil = 0;
                 p.downedUntil = 0;
-                p.respawnUntil = 0;
                 if (p.isBot) p.role = 'fugitif';
             });
-            document.getElementById('ping-alert-banner')?.classList.add('hidden');
-            document.getElementById('speed-warning-banner')?.classList.add('hidden');
-            document.getElementById('prep-banner')?.classList.add('hidden');
-            document.getElementById('downed-banner')?.classList.add('hidden');
+            ['ping-alert-banner', 'speed-warning-banner', 'downed-banner'].forEach(id => {
+                document.getElementById(id)?.classList.add('hidden');
+            });
             updateMapMarkers();
             syncTimersFromClock();
             if (broadcast) {
@@ -2973,7 +3032,7 @@
                 }
                 broadcastLocalEvent({ type: 'game_restart' });
             }
-            showToast('Partie redémarrée !', 'amber');
+            showToast(window.state.lang === 'en' ? 'Game restarted!' : 'Partie redémarrée !', 'amber');
         }
 
         // ==================== AUTO-DISCONNECT ON TAB CLOSE ====================
@@ -2983,15 +3042,8 @@
             const inGame = !document.getElementById('screen-game')?.classList.contains('hidden');
             if (!inLobby && !inGame) return;
             saveReconnectSession();
-            if (window.firebaseSync && window.firebaseSync.enabled) {
-                window.firebaseSync.markPlayerLeft();
-            }
-            broadcastLocalEvent({
-                type: 'player_left',
-                userId: window.state.userId,
-                pseudo: window.state.pseudo,
-                wasHost: window.state.isHost
-            });
+            if (window.firebaseSync && window.firebaseSync.enabled) window.firebaseSync.markPlayerLeft();
+            broadcastLocalEvent({ type: 'player_left', userId: window.state.userId, pseudo: window.state.pseudo, wasHost: window.state.isHost });
         }
         window.addEventListener('pagehide', handleTabClose);
         window.addEventListener('beforeunload', handleTabClose);
@@ -3002,10 +3054,9 @@
                 syncTimersFromClock();
                 updateMapMarkers();
                 drawActiveZone(false);
+                if (window.state.pocketModeActive) requestScreenWakeLock();
                 if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                    if (window.state.roomCode && window.state.roomCode !== 'DEMO') {
-                        window.firebaseSync.joinRoom(window.state.roomCode);
-                    }
+                    if (window.state.roomCode && window.state.roomCode !== 'DEMO') window.firebaseSync.joinRoom(window.state.roomCode);
                     window.firebaseSync.syncMyPlayer();
                 }
             }
@@ -3017,6 +3068,7 @@
             initBroadcastChannel();
             loadReconnectSession();
             updateReconnectButton();
+            initPocketSlider();
             const params = new URLSearchParams(window.location.search);
             const roomParam = params.get('room');
             if (roomParam) document.getElementById('input-join-code').value = roomParam.toUpperCase();
