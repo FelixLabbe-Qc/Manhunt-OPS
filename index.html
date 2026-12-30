@@ -1056,6 +1056,7 @@
             allowVehicles: false,
             zoneMode: 'circle',
             zoneCenter: [45.534, -73.208],
+            zoneManuallySet: false,
             zoneRadius: 800,
             initialZoneRadius: 800,
             zonePolygon: null,
@@ -1664,88 +1665,32 @@
             window.state.isDemoMode = false;
             window.state.isHost = true;
             window.state.joinedAt = Date.now();
+            window.state.zoneManuallySet = false;
             window.state.roomCode = generateRoomCode();
             showLobbyScreen();
-        }
-
-        function joinLobbyByCode() {
-            const code = document.getElementById('input-join-code').value.trim().toUpperCase();
-            if (code.length < 4) {
-                showToast(window.state.lang === 'en' ? 'Enter a 4-character code.' : 'Entre un code à 4 caractères.', 'amber');
-                return;
-            }
-            readPseudoOrFallback();
-            window.state.isDemoMode = false;
-            window.state.isHost = false;
-            window.state.joinedAt = Date.now();
-            window.state.roomCode = code;
-            showLobbyScreen();
-        }
-
-        function startDemoGame() {
-            readPseudoOrFallback();
-            window.state.isDemoMode = true;
-            window.state.isHost = true;
-            window.state.roomCode = 'DEMO';
-            window.state.gameStartTs = Date.now();
-            window.state.prepDurationSec = 0;
-            window.state.players = {
-                [window.state.userId]: { pseudo: window.state.pseudo, role: window.state.role, lat: 45.534, lng: -73.208, pin: window.state.myCapturePin, joinedAt: Date.now() },
-                'bot_ghost': { pseudo: 'Ghost', role: 'fugitif', lat: 45.5365, lng: -73.204, isBot: true, pin: '4829' },
-                'bot_nova': { pseudo: 'Nova', role: 'fugitif', lat: 45.531, lng: -73.212, isBot: true, pin: '7314' },
-            };
-            enterGameScreen();
-            showToast(window.state.lang === 'en' ? 'Demo mode! Codes: Ghost (4829), Nova (7314)' : 'Mode Démo ! Codes : Ghost (4829), Nova (7314)', 'amber');
-        }
-
-        function showLobbyScreen() {
-            document.getElementById('screen-home').classList.add('hidden');
-            document.getElementById('screen-game').classList.add('hidden');
-            document.getElementById('screen-lobby').classList.remove('hidden');
-            document.getElementById('lobby-room-code').textContent = window.state.roomCode;
-
-            window.state.players = {
-                [window.state.userId]: {
-                    pseudo: window.state.pseudo,
-                    role: window.state.role,
-                    lat: window.state.myCoords[0],
-                    lng: window.state.myCoords[1],
-                    pin: window.state.myCapturePin,
-                    joinedAt: window.state.joinedAt || Date.now()
-                }
-            };
-            selectRole(window.state.role);
-            updateHostUI();
-
-            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.joinRoom(window.state.roomCode);
-            }
-
-            const qrEl = document.getElementById('lobby-qrcode');
-            qrEl.innerHTML = '';
-            try {
-                const url = `${window.location.origin}${window.location.pathname}?room=${window.state.roomCode}`;
-                new QRCode(qrEl, { text: url, width: 132, height: 132 });
-            } catch (e) {}
-            updateTransportUI();
-            updateShrinkUI();
-            updateHuntersVisibilityUI();
-            if (window.lucide) lucide.createIcons();
-        }
-
-        function leaveToHome() {
-            document.getElementById('screen-lobby').classList.add('hidden');
-            document.getElementById('screen-game').classList.add('hidden');
-            document.getElementById('screen-home').classList.remove('hidden');
-        }
-
-        // ==================== TRANSPORT RULES ====================
-        function toggleTransport(type) {
-            if (type === 'bikes') window.state.allowBikes = !window.state.allowBikes;
-            if (type === 'vehicles') window.state.allowVehicles = !window.state.allowVehicles;
-            updateTransportUI();
-            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
-                window.firebaseSync.syncRoomConfig();
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                        const { latitude, longitude } = pos.coords;
+                        window.state.myCoords = [latitude, longitude];
+                        if (!window.state.zoneManuallySet && window.state.isHost) {
+                            window.state.zoneCenter = [latitude, longitude];
+                            window.state.zonePolygon = null;
+                            window.state.zoneMode = 'circle';
+                            if (window.state.players[window.state.userId]) {
+                                window.state.players[window.state.userId].lat = latitude;
+                                window.state.players[window.state.userId].lng = longitude;
+                            }
+                            drawActiveZone(true);
+                            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                                window.firebaseSync.syncRoomConfig();
+                                window.firebaseSync.syncMyPlayer();
+                            }
+                        }
+                    },
+                    () => {},
+                    { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
+                );
             }
         }
 
@@ -1943,6 +1888,7 @@
                 const withPoly = results.find(r => r.geojson && (r.geojson.type === 'Polygon' || r.geojson.type === 'MultiPolygon'));
                 const chosen = withPoly || results[0];
                 window.state.zoneCenter = [parseFloat(chosen.lat), parseFloat(chosen.lon)];
+                window.state.zoneManuallySet = true;
                 window.state.zoneCityName = chosen.name || query;
                 window.state.zonePolygon = withPoly ? chosen.geojson : null;
                 window.state.zoneMode = withPoly ? 'city' : 'circle';
@@ -1974,6 +1920,7 @@
         async function applyCurrentLocationZone(lat, lng, mode) {
             if (mode === 'circle') {
                 window.state.zoneCenter = [lat, lng];
+                window.state.zoneManuallySet = true;
                 window.state.zonePolygon = null;
                 setZoneMode('circle');
                 drawActiveZone(true);
@@ -2277,6 +2224,12 @@
                     window.state.lastGpsSuccessTs = Date.now();
                     evaluateSpeedAntiCheat(latitude, longitude, speed);
                     window.state.myCoords = [latitude, longitude];
+                    if (window.state.isHost && !window.state.zoneManuallySet) {
+                        window.state.zoneCenter = [latitude, longitude];
+                        window.state.zoneManuallySet = true;
+                        drawActiveZone(true);
+                        if (window.firebaseSync && window.firebaseSync.enabled) window.firebaseSync.syncRoomConfig();
+                    }
                     if (window.state.players[window.state.userId]) {
                         window.state.players[window.state.userId].lat = latitude;
                         window.state.players[window.state.userId].lng = longitude;
