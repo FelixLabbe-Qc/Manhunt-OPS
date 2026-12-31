@@ -534,17 +534,22 @@
                     </div>
 
                     <div class="grid grid-cols-2 gap-2 mb-2.5">
-                        <button onclick="setZoneAroundCurrentLocation('circle')" class="py-1.5 px-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
-                            <i data-lucide="locate-fixed" class="w-3.5 h-3.5"></i>
-                            <span id="t-circle-here">Cercle ici</span>
-                        </button>
-                        <button onclick="setZoneAroundCurrentLocation('city')" class="py-1.5 px-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
-                            <i data-lucide="map" class="w-3.5 h-3.5"></i>
-                            <span id="t-my-city">Ma ville</span>
-                        </button>
-                    </div>
+                    <button onclick="setZoneAroundCurrentLocation('circle')" class="py-1.5 px-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
+                        <i data-lucide="locate-fixed" class="w-3.5 h-3.5"></i>
+                        <span id="t-circle-here">Cercle ici</span>
+                    </button>
+                    <button onclick="setZoneAroundCurrentLocation('city')" class="py-1.5 px-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
+                        <i data-lucide="map" class="w-3.5 h-3.5"></i>
+                        <span id="t-my-city">Ma ville</span>
+                    </button>
+                </div>
 
-                    <div id="lobby-circle-controls">
+                <button onclick="openLobbyZonePickerModal()" class="w-full mb-2.5 py-2 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1.5 transition">
+                    <i data-lucide="crosshair" class="w-3.5 h-3.5"></i>
+                    <span id="t-pick-on-map">Placer le cercle sur la carte</span>
+                </button>
+
+                <div id="lobby-circle-controls">
                         <div class="flex justify-between text-[11px] text-slate-400 mb-1">
                             <span id="t-radius-lbl">Rayon</span>
                             <span id="lobby-radius-label" class="font-mono text-amber-400 font-bold">800 m</span>
@@ -1050,6 +1055,34 @@
         </div>
     </div>
 
+    <!-- ==================== MODAL: LOBBY ZONE PICKER MAP ==================== -->
+    <div id="modal-zone-picker" class="hidden fixed inset-0 z-[820] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+        <div class="w-full max-w-lg bg-tactical border border-amber-500/40 rounded-3xl p-4 shadow-2xl flex flex-col gap-3">
+            <div class="flex items-center justify-between">
+                <div>
+                    <div id="t-picker-title" class="text-sm font-extrabold text-amber-400">Placer le cercle sur la carte</div>
+                    <div id="t-picker-desc" class="text-[10px] text-slate-400">Clique sur la carte ou glisse le repère pour choisir le centre.</div>
+                </div>
+                <button onclick="closeLobbyZonePickerModal()" class="p-1.5 rounded-xl bg-obsidian/80 hover:bg-panel border border-white/10 text-slate-400 hover:text-white transition">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div id="lobby-picker-map" class="w-full h-72 sm:h-80 rounded-2xl overflow-hidden border border-white/15 bg-obsidian map-dark-filter"></div>
+            <div class="flex items-center justify-between text-[11px] font-mono text-slate-300 px-1">
+                <span id="picker-coords-label">--.--, --.--</span>
+                <span id="picker-radius-label" class="text-amber-400 font-bold">800 m</span>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="closeLobbyZonePickerModal()" class="flex-1 py-2.5 rounded-xl bg-panel border border-white/15 text-xs font-bold text-slate-300">
+                    <span id="t-picker-cancel">Annuler</span>
+                </button>
+                <button onclick="confirmLobbyZonePicker()" class="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-extrabold text-obsidian">
+                    <span id="t-picker-confirm">Valider la position</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
     <script>
         // ==================== GLOBAL STATE ====================
         window.state = {
@@ -1154,6 +1187,10 @@
                 zoneConfig: "Zone de jeu",
                 circleHere: "Cercle ici",
                 myCity: "Ma ville",
+                pickOnMap: "Placer le cercle sur la carte",
+                pickerTitle: "Placer le cercle sur la carte",
+                pickerDesc: "Clique sur la carte ou glisse le repère pour choisir le centre.",
+                pickerConfirm: "Valider la position",
                 radius: "Rayon",
                 start: "Lancer la partie",
                 lobbyPlayers: "Joueurs dans le lobby",
@@ -1235,6 +1272,10 @@
                 zoneConfig: "Play Zone",
                 circleHere: "Circle here",
                 myCity: "My city",
+                pickOnMap: "Place circle on map",
+                pickerTitle: "Place circle on map",
+                pickerDesc: "Tap the map or drag the pin to choose the center.",
+                pickerConfirm: "Confirm position",
                 radius: "Radius",
                 start: "Start Game",
                 lobbyPlayers: "Players in lobby",
@@ -1321,6 +1362,11 @@
             set('t-zone-config', t.zoneConfig);
             set('t-circle-here', t.circleHere);
             set('t-my-city', t.myCity);
+            set('t-pick-on-map', t.pickOnMap);
+            set('t-picker-title', t.pickerTitle);
+            set('t-picker-desc', t.pickerDesc);
+            set('t-picker-cancel', t.cancel);
+            set('t-picker-confirm', t.pickerConfirm);
             set('t-radius-lbl', t.radius);
             set('t-btn-start', t.start);
             set('t-lobby-players', t.lobbyPlayers);
@@ -2096,6 +2142,83 @@
                 () => applyCurrentLocationZone(window.state.myCoords[0], window.state.myCoords[1], mode),
                 { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
             );
+        }
+
+        let pickerMap = null;
+        let pickerMarker = null;
+        let pickerCircle = null;
+        let pickerCoords = null;
+
+        function updatePickerOverlay() {
+            if (!pickerCoords) return;
+            const r = window.state.zoneRadius || 800;
+            const cLbl = document.getElementById('picker-coords-label');
+            const rLbl = document.getElementById('picker-radius-label');
+            if (cLbl) cLbl.textContent = `${pickerCoords[0].toFixed(4)}, ${pickerCoords[1].toFixed(4)}`;
+            if (rLbl) rLbl.textContent = `${r} m`;
+            if (pickerMarker) pickerMarker.setLatLng(pickerCoords);
+            if (pickerCircle) pickerCircle.setLatLng(pickerCoords).setRadius(r);
+        }
+
+        function openLobbyZonePickerModal() {
+            const modal = document.getElementById('modal-zone-picker');
+            if (!modal) return;
+            modal.classList.remove('hidden');
+            pickerCoords = [...(window.state.zoneCenter || window.state.myCoords || [45.534, -73.208])];
+
+            setTimeout(() => {
+                if (!pickerMap) {
+                    pickerMap = L.map('lobby-picker-map', { zoomControl: true }).setView(pickerCoords, 13);
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(pickerMap);
+                    pickerCircle = L.circle(pickerCoords, {
+                        radius: window.state.zoneRadius || 800,
+                        color: '#f59e0b',
+                        weight: 2.5,
+                        fillColor: '#f59e0b',
+                        fillOpacity: 0.14
+                    }).addTo(pickerMap);
+                    pickerMarker = L.marker(pickerCoords, { draggable: true }).addTo(pickerMap);
+                    pickerMarker.on('drag', (e) => {
+                        const ll = e.target.getLatLng();
+                        pickerCoords = [ll.lat, ll.lng];
+                        updatePickerOverlay();
+                    });
+                    pickerMap.on('click', (e) => {
+                        pickerCoords = [e.latlng.lat, e.latlng.lng];
+                        updatePickerOverlay();
+                    });
+                } else {
+                    pickerMap.invalidateSize();
+                    pickerMap.setView(pickerCoords, pickerMap.getZoom() || 13);
+                }
+                updatePickerOverlay();
+                if (pickerCircle) pickerMap.fitBounds(pickerCircle.getBounds(), { padding: [24, 24] });
+            }, 80);
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function closeLobbyZonePickerModal() {
+            document.getElementById('modal-zone-picker')?.classList.add('hidden');
+        }
+
+        function confirmLobbyZonePicker() {
+            if (!pickerCoords) return closeLobbyZonePickerModal();
+            window.state.zoneCenter = [pickerCoords[0], pickerCoords[1]];
+            window.state.zoneManuallySet = true;
+            window.state.zonePolygon = null;
+            setZoneMode('circle');
+            computeNextShrinkZone();
+            drawActiveZone(true);
+            closeLobbyZonePickerModal();
+            showToast(
+                window.state.lang === 'en'
+                    ? `Circle placed on map (${window.state.zoneRadius} m)!`
+                    : `Cercle placé sur la carte (${window.state.zoneRadius} m) !`,
+                'green'
+            );
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
         }
 
         async function applyCurrentLocationZone(lat, lng, mode) {
