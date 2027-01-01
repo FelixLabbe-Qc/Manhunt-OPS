@@ -45,7 +45,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot, collection, addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         const defaultFirebaseConfig = {
             apiKey: "AIzaSyCysn9bYB3xIJ-cJg-IbZyj842rQ8A6a38",
@@ -70,6 +70,8 @@
             auth: null,
             user: null,
             unsubs: [],
+            currentRoom: null,
+            processedEventIds: new Set(),
 
             async init() {
                 if (!isConfigured) return false;
@@ -90,9 +92,29 @@
                 }
             },
 
+            async roomExists(roomCode) {
+                if (!this.enabled || !this.db || !roomCode) return false;
+                try {
+                    const roomDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_meta`, 'config');
+                    const snap = await getDoc(roomDoc);
+                    return snap.exists();
+                } catch (e) {
+                    console.warn('Firestore roomExists error:', e);
+                    return false;
+                }
+            },
+
             joinRoom(roomCode) {
                 if (!this.enabled || !this.user || !roomCode || roomCode === 'DEMO') return;
+                // Garde currentRoom : si déjà connecté à cette partie, on garde la connexion active et on envoie juste notre position
+                if (this.currentRoom === roomCode && this.unsubs.length > 0) {
+                    this.syncMyPlayer();
+                    if (window.state.isHost) this.syncRoomConfig();
+                    return;
+                }
                 this.leaveRoom();
+                this.currentRoom = roomCode;
+                this.processedEventIds.clear();
 
                 // Écouter les joueurs en temps réel
                 const playersCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_players`);
@@ -105,23 +127,48 @@
                             delete window.state.players[docSnap.id];
                             return;
                         }
+                        // Anti-doublon : si le même pseudo existe déjà avec un autre ID plus ancien, garder le plus récent
+                        const pseudoKey = (data.pseudo || '').trim().toLowerCase();
+                        if (pseudoKey && docSnap.id !== window.state.userId) {
+                            Object.keys(window.state.players).forEach((existingId) => {
+                                if (existingId === docSnap.id || existingId === window.state.userId) return;
+                                const existing = window.state.players[existingId];
+                                if (!existing || existing.isBot) return;
+                                if ((existing.pseudo || '').trim().toLowerCase() === pseudoKey) {
+                                    const existingTs = existing.updatedAt || existing.joinedAt || 0;
+                                    const incomingTs = data.updatedAt || data.joinedAt || 0;
+                                    if (incomingTs >= existingTs) {
+                                        delete window.state.players[existingId];
+                                    }
+                                }
+                            });
+                        }
                         activeIds.add(docSnap.id);
+                        const prev = window.state.players[docSnap.id] || {};
+                        const nextLat = (typeof data.lat === 'number' && !isNaN(data.lat)) ? data.lat : prev.lat;
+                        const nextLng = (typeof data.lng === 'number' && !isNaN(data.lng)) ? data.lng : prev.lng;
                         window.state.players[docSnap.id] = {
-                            ...(window.state.players[docSnap.id] || {}),
-                            ...data
+                            ...prev,
+                            ...data,
+                            lat: typeof nextLat === 'number' ? nextLat : window.state.myCoords[0],
+                            lng: typeof nextLng === 'number' ? nextLng : window.state.myCoords[1]
                         };
                         if (docSnap.id === window.state.userId && data.role && data.role !== window.state.role) {
                             window.state.role = data.role;
                             if (typeof updateRoleUI === 'function') updateRoleUI();
                         }
                     });
-                    Object.keys(window.state.players).forEach((id) => {
-                        if (!activeIds.has(id) && !window.state.players[id]?.isBot && id !== window.state.userId) {
-                            delete window.state.players[id];
-                        }
-                    });
+                    // Ne supprimer aucun joueur tant que la liste ne vient pas vraiment du serveur Firebase
+                    if (!snap.metadata.fromCache) {
+                        Object.keys(window.state.players).forEach((id) => {
+                            if (!activeIds.has(id) && !window.state.players[id]?.isBot && id !== window.state.userId) {
+                                delete window.state.players[id];
+                            }
+                        });
+                    }
                     if (typeof updateMapMarkers === 'function') updateMapMarkers();
                     if (typeof updateTeamCountersUI === 'function') updateTeamCountersUI();
+                    if (typeof renderLobbyPlayers === 'function') renderLobbyPlayers();
                 }, (err) => console.warn('Firestore players error:', err));
 
                 // Écouter la configuration de la room
@@ -152,6 +199,9 @@
                         if (typeof cfg.gameDurationSec === 'number') window.state.gameDurationSec = cfg.gameDurationSec;
                         if (typeof cfg.prepDurationSec === 'number') window.state.prepDurationSec = cfg.prepDurationSec;
                         if (typeof cfg.gameStartTs === 'number' && cfg.gameStartTs > 0) window.state.gameStartTs = cfg.gameStartTs;
+                        if (typeof cfg.manualPingUntil === 'number' && cfg.manualPingUntil > Date.now()) {
+                            window.state.manualPingUntil = cfg.manualPingUntil;
+                        }
                         if (cfg.gameMode) window.state.gameMode = cfg.gameMode;
                         if (cfg.vipAssignMode) window.state.vipAssignMode = cfg.vipAssignMode;
                         if (typeof cfg.vipRevealDelaySec === 'number') window.state.vipRevealDelaySec = cfg.vipRevealDelaySec;
@@ -198,15 +248,21 @@
                     if (typeof renderChatMessages === 'function') renderChatMessages();
                 }, (err) => console.warn('Firestore chat error:', err));
 
-                // Écouter les événements globaux
-                const evDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_events`, 'latest');
-                let lastEvTs = Date.now() - 5000;
-                const unsubEvents = onSnapshot(evDoc, (snap) => {
-                    if (!snap.exists()) return;
-                    const data = snap.data();
-                    if (!data || !data.ts || data.ts <= lastEvTs) return;
-                    lastEvTs = data.ts;
-                    handleIncomingEvent(data);
+                // Écouter la collection d'événements globaux (sans écrasement)
+                const evCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${roomCode}_events`);
+                const joinCutoffTs = Date.now() - 5000;
+                const unsubEvents = onSnapshot(evCol, (snap) => {
+                    snap.docChanges().forEach((change) => {
+                        if (change.type !== 'added') return;
+                        const data = change.doc.data();
+                        if (!data || !data.ts) return;
+                        const evId = data.eventId || change.doc.id;
+                        if (this.processedEventIds.has(evId)) return;
+                        this.processedEventIds.add(evId);
+                        if (data.ts < joinCutoffTs) return;
+                        if (data.senderId === window.state.userId) return;
+                        handleIncomingEvent(data);
+                    });
                 }, (err) => console.warn('Firestore events error:', err));
 
                 this.unsubs = [unsubPlayers, unsubMeta, unsubChat, unsubEvents];
@@ -217,6 +273,7 @@
             leaveRoom() {
                 this.unsubs.forEach(fn => { try { fn(); } catch (e) {} });
                 this.unsubs = [];
+                this.currentRoom = null;
             },
 
             async syncRoomConfig(statusOverride = null) {
@@ -246,6 +303,7 @@
                         vipRevealDelaySec: window.state.vipRevealDelaySec,
                         vipId: window.state.vipId || '',
                         gameStartTs: window.state.gameStartTs || 0,
+                        manualPingUntil: window.state.manualPingUntil || 0,
                         updatedAt: Date.now()
                     };
                     if (statusOverride) payload.status = statusOverride;
@@ -258,12 +316,18 @@
             async syncMyPlayer() {
                 if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
                 try {
+                    const lat = (Array.isArray(window.state.myCoords) && typeof window.state.myCoords[0] === 'number' && !isNaN(window.state.myCoords[0]))
+                        ? window.state.myCoords[0]
+                        : 45.534;
+                    const lng = (Array.isArray(window.state.myCoords) && typeof window.state.myCoords[1] === 'number' && !isNaN(window.state.myCoords[1]))
+                        ? window.state.myCoords[1]
+                        : -73.208;
                     const pRef = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_players`, window.state.userId);
                     await setDoc(pRef, {
                         pseudo: window.state.pseudo,
                         role: window.state.role,
-                        lat: window.state.myCoords[0],
-                        lng: window.state.myCoords[1],
+                        lat,
+                        lng,
                         pin: window.state.myCapturePin,
                         speedExposedUntil: window.state.speedPenaltyUntil || 0,
                         downedUntil: window.state.downedUntil || 0,
@@ -272,8 +336,23 @@
                         status: 'online',
                         updatedAt: Date.now()
                     }, { merge: true });
+                    window.state.lastGpsSyncPushTs = Date.now();
                 } catch (e) {
                     console.warn('Firestore syncMyPlayer error:', e);
+                }
+            },
+
+            async updatePlayerRole(targetId, newRole) {
+                if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO' || !targetId) return;
+                try {
+                    const pRef = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_players`, targetId);
+                    await setDoc(pRef, {
+                        role: newRole,
+                        downedUntil: 0,
+                        updatedAt: Date.now()
+                    }, { merge: true });
+                } catch (e) {
+                    console.warn('Firestore updatePlayerRole error:', e);
                 }
             },
 
@@ -310,8 +389,15 @@
             async sendEvent(payload) {
                 if (!this.enabled || !this.user || !window.state.roomCode || window.state.roomCode === 'DEMO') return;
                 try {
-                    const evDoc = doc(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_events`, 'latest');
-                    await setDoc(evDoc, { ...payload, ts: Date.now() });
+                    const eventId = payload.eventId || `${window.state.userId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                    this.processedEventIds.add(eventId);
+                    const evCol = collection(this.db, 'artifacts', this.appId, 'public', 'data', `room_${window.state.roomCode}_events`);
+                    await addDoc(evCol, {
+                        ...payload,
+                        eventId,
+                        senderId: window.state.userId,
+                        ts: Date.now()
+                    });
                 } catch (e) {
                     console.warn('Firestore sendEvent error:', e);
                 }
@@ -416,7 +502,7 @@
             </button>
 
             <div class="flex gap-2 mb-3">
-                <input id="input-join-code" type="text" maxlength="4" placeholder="CODE (ex: A7K9)"
+                <input id="input-join-code" type="text" maxlength="6" placeholder="CODE (ex: A7K9B2)"
                     class="flex-1 px-4 py-3 rounded-xl bg-obsidian border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-mono font-bold uppercase tracking-widest text-white placeholder-slate-500">
                 <button onclick="joinLobbyByCode()" class="px-5 py-3 rounded-xl bg-panel hover:bg-slate-700 border border-white/15 font-bold text-sm text-white transition">
                     <span id="t-btn-join">Rejoindre</span>
@@ -1087,7 +1173,14 @@
         // ==================== GLOBAL STATE ====================
         window.state = {
             lang: localStorage.getItem('manhunt_lang') || 'fr',
-            userId: 'u_' + Math.random().toString(36).slice(2, 9),
+            userId: (() => {
+                let id = localStorage.getItem('manhunt_user_id');
+                if (!id) {
+                    id = 'u_' + Math.random().toString(36).slice(2, 9) + '_' + Date.now().toString(36);
+                    localStorage.setItem('manhunt_user_id', id);
+                }
+                return id;
+            })(),
             joinedAt: Date.now(),
             pseudo: '',
             role: 'chasseur',
@@ -1138,6 +1231,7 @@
             gameEndedNotified: false,
             radarIntervalSec: 180,
             radarPingDurationSec: 15,
+            manualPingUntil: 0,
             huntersPingOnly: false,
             lastShrinkStepApplied: 0,
             radarCountdownSec: 180,
@@ -1157,6 +1251,8 @@
             zonePolygonLayer: null,
             markers: {},
             gpsWatchId: null,
+            gpsSyncInterval: null,
+            lastGpsSyncPushTs: 0,
             radarInterval: null,
             demoBotInterval: null,
             broadcastChannel: null,
@@ -1497,11 +1593,22 @@
             return (str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
         }
 
-        function generateRoomCode() {
+        function generateRoomCode(length = 6) {
             const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
             let code = '';
-            for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
+            for (let i = 0; i < length; i++) code += chars[Math.floor(Math.random() * chars.length)];
             return code;
+        }
+
+        async function generateUniqueRoomCode() {
+            let code = generateRoomCode(6);
+            if (!window.firebaseSync || !window.firebaseSync.enabled) return code;
+            for (let attempt = 0; attempt < 10; attempt++) {
+                const exists = await window.firebaseSync.roomExists(code);
+                if (!exists) return code;
+                code = generateRoomCode(6);
+            }
+            return generateRoomCode(6);
         }
 
         function handleIncomingEvent(data) {
@@ -1521,8 +1628,15 @@
                         renderChatMessages();
                     }
                 }
+            } else if (data.type === 'radar_ping') {
+                const pingUntil = data.pingUntil || (Date.now() + (window.state.radarPingDurationSec || 15) * 1000);
+                window.state.manualPingUntil = Math.max(window.state.manualPingUntil || 0, pingUntil);
+                playBeep(920, 0.18);
+                document.getElementById('ping-alert-banner')?.classList.remove('hidden');
+                syncTimersFromClock();
+                updateMapMarkers();
             } else if (data.type === 'capture_confirmed') {
-                applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo);
+                applyCaptureEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo, false);
             } else if (data.type === 'player_downed') {
                 applyPlayerDownedEvent(data.runnerId, data.runnerPseudo, data.hunterPseudo, data.downedUntil);
             } else if (data.type === 'player_revived') {
@@ -1714,6 +1828,7 @@
             window.state.lastShrinkStepApplied = 0;
             window.state.prepDoneNotified = false;
             window.state.gameEndedNotified = false;
+            window.state.manualPingUntil = 0;
             window.state.initialRole = window.state.role;
             window.state.initialZoneRadius = window.state.zoneRadius || 800;
             window.state.vipRevealed = false;
@@ -1728,13 +1843,13 @@
             enterGameScreen();
         }
 
-        function createLobby() {
+        async function createLobby() {
             readPseudoOrFallback();
             window.state.isDemoMode = false;
             window.state.isHost = true;
             window.state.joinedAt = Date.now();
             window.state.zoneManuallySet = false;
-            window.state.roomCode = generateRoomCode();
+            window.state.roomCode = await generateUniqueRoomCode();
             showLobbyScreen();
             if (navigator.geolocation) {
                 navigator.geolocation.getCurrentPosition(
@@ -1757,15 +1872,15 @@
                         }
                     },
                     () => {},
-                    { enableHighAccuracy: false, timeout: 8000, maximumAge: 10000 }
+                    { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
                 );
             }
         }
 
         function joinLobbyByCode() {
             const code = document.getElementById('input-join-code').value.trim().toUpperCase();
-            if (code.length < 4) {
-                showToast(window.state.lang === 'en' ? 'Enter a 4-character code.' : 'Entre un code à 4 caractères.', 'amber');
+            if (code.length < 4 || code.length > 6) {
+                showToast(window.state.lang === 'en' ? 'Enter a 4 to 6-character code.' : 'Entre un code de 4 à 6 caractères.', 'amber');
                 return;
             }
             readPseudoOrFallback();
@@ -1783,6 +1898,7 @@
             window.state.roomCode = 'DEMO';
             window.state.gameStartTs = Date.now();
             window.state.prepDoneNotified = false;
+            window.state.manualPingUntil = 0;
             window.state.players = {
                 [window.state.userId]: { pseudo: window.state.pseudo, role: window.state.role, lat: 45.534, lng: -73.208, pin: window.state.myCapturePin },
                 'bot_ghost': { pseudo: 'Ghost', role: 'fugitif', lat: 45.5365, lng: -73.204, isBot: true, pin: '4829' },
@@ -2406,6 +2522,9 @@
             const existing = new Set(Object.keys(window.state.markers));
 
             Object.entries(window.state.players).forEach(([id, p]) => {
+                if (!p) return;
+                const lat = (typeof p.lat === 'number' && !isNaN(p.lat)) ? p.lat : window.state.myCoords[0];
+                const lng = (typeof p.lng === 'number' && !isNaN(p.lng)) ? p.lng : window.state.myCoords[1];
                 existing.delete(id);
                 const isMe = id === window.state.userId;
                 const sameTeam = p.role === window.state.role;
@@ -2431,9 +2550,10 @@
                 });
 
                 if (window.state.markers[id]) {
-                    window.state.markers[id].setLatLng([p.lat, p.lng]).setIcon(icon);
+                    window.state.markers[id].setLatLng([lat, lng]);
+                    window.state.markers[id].setIcon(icon);
                 } else {
-                    window.state.markers[id] = L.marker([p.lat, p.lng], { icon }).addTo(window.state.map);
+                    window.state.markers[id] = L.marker([lat, lng], { icon }).addTo(window.state.map);
                 }
             });
 
@@ -2521,33 +2641,54 @@
             }
         }
 
+        function stopGPSTracking() {
+            if (window.state.gpsWatchId !== null && navigator.geolocation) {
+                navigator.geolocation.clearWatch(window.state.gpsWatchId);
+                window.state.gpsWatchId = null;
+            }
+            clearInterval(window.state.gpsSyncInterval);
+            window.state.gpsSyncInterval = null;
+        }
+
         function startGPSTracking() {
             if (!navigator.geolocation || window.state.isDemoMode) return;
-            if (window.state.gpsWatchId !== null) navigator.geolocation.clearWatch(window.state.gpsWatchId);
+            stopGPSTracking();
+
+            const handleFix = (pos) => {
+                const { latitude, longitude, speed } = pos.coords;
+                if (typeof latitude !== 'number' || typeof longitude !== 'number' || isNaN(latitude) || isNaN(longitude)) return;
+                window.state.lastGpsSuccessTs = Date.now();
+                evaluateSpeedAntiCheat(latitude, longitude, speed);
+                window.state.myCoords = [latitude, longitude];
+                if (window.state.isHost && !window.state.zoneManuallySet) {
+                    window.state.zoneCenter = [latitude, longitude];
+                    window.state.zoneManuallySet = true;
+                    drawActiveZone(true);
+                    if (window.firebaseSync && window.firebaseSync.enabled) window.firebaseSync.syncRoomConfig();
+                }
+                if (window.state.players[window.state.userId]) {
+                    window.state.players[window.state.userId].lat = latitude;
+                    window.state.players[window.state.userId].lng = longitude;
+                }
+                if (window.firebaseSync && window.firebaseSync.enabled) window.firebaseSync.syncMyPlayer();
+                updateMapMarkers();
+                checkPlayerZoneStatus();
+                updatePocketGpsUI();
+            };
+
             window.state.gpsWatchId = navigator.geolocation.watchPosition(
-                (pos) => {
-                    const { latitude, longitude, speed } = pos.coords;
-                    window.state.lastGpsSuccessTs = Date.now();
-                    evaluateSpeedAntiCheat(latitude, longitude, speed);
-                    window.state.myCoords = [latitude, longitude];
-                    if (window.state.isHost && !window.state.zoneManuallySet) {
-                        window.state.zoneCenter = [latitude, longitude];
-                        window.state.zoneManuallySet = true;
-                        drawActiveZone(true);
-                        if (window.firebaseSync && window.firebaseSync.enabled) window.firebaseSync.syncRoomConfig();
-                    }
-                    if (window.state.players[window.state.userId]) {
-                        window.state.players[window.state.userId].lat = latitude;
-                        window.state.players[window.state.userId].lng = longitude;
-                    }
-                    if (window.firebaseSync && window.firebaseSync.enabled) window.firebaseSync.syncMyPlayer();
-                    updateMapMarkers();
-                    checkPlayerZoneStatus();
-                    updatePocketGpsUI();
-                },
+                handleFix,
                 (err) => console.warn('GPS error:', err),
-                { enableHighAccuracy: false, maximumAge: 5000 }
+                { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
             );
+
+            // Boucle de synchronisation GPS de secours toutes les 5 secondes
+            window.state.gpsSyncInterval = setInterval(() => {
+                if (window.state.isDemoMode || !window.firebaseSync || !window.firebaseSync.enabled) return;
+                if (Date.now() - (window.state.lastGpsSyncPushTs || 0) >= 5000) {
+                    window.firebaseSync.syncMyPlayer();
+                }
+            }, 5000);
         }
 
         // ==================== DEMO & TIMERS ====================
@@ -2665,12 +2806,18 @@
                 broadcastLocalEvent({ type: 'game_over', winner });
             }
 
-            // Radar Ping Cycle
+            // Radar Ping Cycle (auto + manual synced)
             const cycleSec = window.state.radarIntervalSec + window.state.radarPingDurationSec;
             const posInCycle = elapsedSec % cycleSec;
             const wasPingActive = window.state.pingActiveSec > 0;
-            if (!inPrep && elapsedSec > 0 && posInCycle < window.state.radarPingDurationSec && elapsedSec >= window.state.radarIntervalSec) {
-                window.state.pingActiveSec = window.state.radarPingDurationSec - posInCycle;
+            const manualLeftSec = (window.state.manualPingUntil && window.state.manualPingUntil > now)
+                ? Math.ceil((window.state.manualPingUntil - now) / 1000)
+                : 0;
+            const autoPingActive = !inPrep && elapsedSec > 0 && posInCycle < window.state.radarPingDurationSec && elapsedSec >= window.state.radarIntervalSec;
+            const autoLeftSec = autoPingActive ? (window.state.radarPingDurationSec - posInCycle) : 0;
+
+            if (manualLeftSec > 0 || autoLeftSec > 0) {
+                window.state.pingActiveSec = Math.max(manualLeftSec, autoLeftSec);
                 window.state.radarCountdownSec = 0;
                 if (!wasPingActive) {
                     playBeep(920, 0.18);
@@ -2720,10 +2867,16 @@
         }
 
         function triggerRadarPing() {
-            window.state.pingActiveSec = window.state.radarPingDurationSec;
+            const pingUntil = Date.now() + (window.state.radarPingDurationSec || 15) * 1000;
+            window.state.manualPingUntil = pingUntil;
+            window.state.pingActiveSec = window.state.radarPingDurationSec || 15;
             playBeep(920, 0.18);
             document.getElementById('ping-alert-banner')?.classList.remove('hidden');
             updateMapMarkers();
+            if (window.state.isHost && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.syncRoomConfig();
+            }
+            broadcastLocalEvent({ type: 'radar_ping', pingUntil });
         }
 
         // ==================== VIP DOWNED / HELP / REVIVE ====================
@@ -2841,15 +2994,27 @@
                 applyPlayerDownedEvent(runnerId, runner.pseudo, window.state.pseudo, downedUntil);
                 broadcastLocalEvent({ type: 'player_downed', runnerId, runnerPseudo: runner.pseudo, hunterPseudo: window.state.pseudo, downedUntil });
             } else {
-                applyCaptureEvent(runnerId, runner.pseudo, window.state.pseudo);
+                applyCaptureEvent(runnerId, runner.pseudo, window.state.pseudo, true);
                 broadcastLocalEvent({ type: 'capture_confirmed', runnerId, runnerPseudo: runner.pseudo, hunterPseudo: window.state.pseudo });
             }
             closeCaptureModal();
         }
 
-        function applyCaptureEvent(runnerId, runnerPseudo, hunterPseudo) {
-            if (window.state.players[runnerId]) window.state.players[runnerId].role = 'chasseur';
-            if (runnerId === window.state.userId) { window.state.role = 'chasseur'; updateRoleUI(); }
+        function applyCaptureEvent(runnerId, runnerPseudo, hunterPseudo, persistToFirestore = false) {
+            if (window.state.players[runnerId]) {
+                window.state.players[runnerId].role = 'chasseur';
+                window.state.players[runnerId].downedUntil = 0;
+            }
+            if (persistToFirestore && window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.updatePlayerRole(runnerId, 'chasseur');
+            }
+            if (runnerId === window.state.userId) {
+                window.state.role = 'chasseur';
+                updateRoleUI();
+                if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                    window.firebaseSync.syncMyPlayer();
+                }
+            }
             const flash = document.getElementById('capture-flash');
             flash.classList.remove('hidden'); setTimeout(() => flash.classList.add('hidden'), 350);
             playBeep(660, 0.25);
@@ -2914,7 +3079,9 @@
             if (!window.state.players[runnerId]) return;
             window.state.players[runnerId].role = 'fugitif';
             if (runnerId === window.state.userId) { window.state.role = 'fugitif'; updateRoleUI(); }
-            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) window.firebaseSync.syncMyPlayer();
+            if (window.firebaseSync && window.firebaseSync.enabled && !window.state.isDemoMode) {
+                window.firebaseSync.updatePlayerRole(runnerId, 'fugitif');
+            }
             broadcastLocalEvent({ type: 'restore_runner', runnerId });
             updateMapMarkers();
             renderAllCaughtPlayersList();
@@ -3220,10 +3387,7 @@
             exitPocketMode();
             clearInterval(window.state.radarInterval);
             clearInterval(window.state.demoBotInterval);
-            if (window.state.gpsWatchId !== null && navigator.geolocation) {
-                navigator.geolocation.clearWatch(window.state.gpsWatchId);
-                window.state.gpsWatchId = null;
-            }
+            stopGPSTracking();
             ['ping-alert-banner', 'out-of-zone-banner', 'speed-warning-banner', 'zone-settings-panel', 'chat-panel', 'prep-banner', 'downed-banner'].forEach(id => {
                 document.getElementById(id)?.classList.add('hidden');
             });
@@ -3250,10 +3414,7 @@
             }
             clearInterval(window.state.radarInterval);
             clearInterval(window.state.demoBotInterval);
-            if (window.state.gpsWatchId !== null && navigator.geolocation) {
-                navigator.geolocation.clearWatch(window.state.gpsWatchId);
-                window.state.gpsWatchId = null;
-            }
+            stopGPSTracking();
             ['ping-alert-banner', 'out-of-zone-banner', 'speed-warning-banner', 'zone-settings-panel', 'prep-banner', 'downed-banner'].forEach(id => {
                 document.getElementById(id)?.classList.add('hidden');
             });
@@ -3266,6 +3427,7 @@
             window.state.lastShrinkStepApplied = 0;
             window.state.prepDoneNotified = false;
             window.state.gameEndedNotified = false;
+            window.state.manualPingUntil = 0;
             window.state.radarCountdownSec = window.state.radarIntervalSec;
             window.state.pingActiveSec = 0;
             window.state.shrinkCountdownSec = window.state.shrinkDelaySec;
